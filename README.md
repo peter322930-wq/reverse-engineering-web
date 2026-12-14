@@ -12,12 +12,16 @@
 |---|---|---|---|---|
 | [扭轉絲帶 Shader](techniques/twisted-ribbon-shader/) | WebGL／Shader | stripe.com | 2026-12-14 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/twisted-ribbon-shader/demo.html) |
 | [自適應降幀](techniques/adaptive-frame-skip/) | 效能 | stripe.com | 2026-12-14 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/adaptive-frame-skip/demo.html) |
+| [伺服器修正平滑＋斷線減速](techniques/correction-offset-buffer/) | 多人連線 | slither.io | 2026-12-14 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/correction-offset-buffer/demo.html) |
+| [Canvas 編號橋接＋文字快取](techniques/canvas-handle-bridge/) | WASM／Canvas 2D | agar.io | 2026-12-14 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/canvas-handle-bridge/demo.html) |
 
 ## 已拆網站
 
 | 網站 | 抽出技術數 | 筆記 |
 |---|---|---|
 | stripe.com | 2 | [sites/stripe.com.md](sites/stripe.com.md) |
+| slither.io | 1 | [sites/slither.io.md](sites/slither.io.md) |
+| agar.io | 1 | [sites/agar.io.md](sites/agar.io.md) |
 
 ## 原則
 
