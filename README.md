@@ -1,0 +1,34 @@
+# 逆向工程網頁（reverse-engineering-web）
+
+每天拆 2 個公開網站的前端，把它們**最關鍵的技術**看懂、用自己的程式重寫成可以直接打開的小示範，再寫一份白話筆記。
+
+- `techniques/<技術>/`：一個技術一個資料夾，裡面有 `README.md`（原理、拆出來的關鍵、能怎麼用）和 `demo.html`（自己重寫的可執行示範）
+- `sites/<網站>.md`：每個網站拆了什麼、怎麼拆的、其他觀察
+- [`METHOD.md`](METHOD.md)：拆網站的步驟和規則
+
+## 技術總表
+
+| 技術 | 類別 | 出處 | 日期 |
+|---|---|---|---|
+| [扭轉絲帶 Shader](techniques/twisted-ribbon-shader/) | WebGL／Shader | stripe.com | 2026-12-14 |
+| [自適應降幀](techniques/adaptive-frame-skip/) | 效能 | stripe.com | 2026-12-14 |
+
+## 已拆網站
+
+| 網站 | 抽出技術數 | 筆記 |
+|---|---|---|
+| stripe.com | 2 | [sites/stripe.com.md](sites/stripe.com.md) |
+
+## 原則
+
+- 只看任何人用瀏覽器都看得到的公開前端（HTML、JS、CSS、shader）。不碰伺服器、不繞過登入或付費。
+- 示範程式都是**看懂原理後自己重寫的**，不放原站的程式碼；筆記裡頂多引用幾行說明用的片段。
+- 原站的商標、圖片、文案都屬於原作者。這裡只整理技術。
+
+## 授權
+
+示範程式和筆記：MIT（見 [LICENSE](LICENSE)）。
+
+---
+
+*English: Every day I study the public front-end of two websites, pick out their key techniques, and re-implement each one from scratch as a small runnable demo with notes (in Traditional Chinese). No original site code is redistributed.*
