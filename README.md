@@ -8,10 +8,10 @@
 
 ## 技術總表
 
-| 技術 | 類別 | 出處 | 日期 |
-|---|---|---|---|
-| [扭轉絲帶 Shader](techniques/twisted-ribbon-shader/) | WebGL／Shader | stripe.com | 2026-12-14 |
-| [自適應降幀](techniques/adaptive-frame-skip/) | 效能 | stripe.com | 2026-12-14 |
+| 技術 | 類別 | 出處 | 日期 | 線上試玩 |
+|---|---|---|---|---|
+| [扭轉絲帶 Shader](techniques/twisted-ribbon-shader/) | WebGL／Shader | stripe.com | 2026-12-14 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/twisted-ribbon-shader/demo.html) |
+| [自適應降幀](techniques/adaptive-frame-skip/) | 效能 | stripe.com | 2026-12-14 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/adaptive-frame-skip/demo.html) |
 
 ## 已拆網站
 
