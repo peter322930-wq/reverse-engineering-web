@@ -14,6 +14,9 @@
 | [自適應降幀](techniques/adaptive-frame-skip/) | 效能 | stripe.com | 2026-12-14 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/adaptive-frame-skip/demo.html) |
 | [伺服器修正平滑＋斷線減速](techniques/correction-offset-buffer/) | 多人連線 | slither.io | 2026-12-14 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/correction-offset-buffer/demo.html) |
 | [Canvas 編號橋接＋文字快取](techniques/canvas-handle-bridge/) | WASM／Canvas 2D | agar.io | 2026-12-14 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/canvas-handle-bridge/demo.html) |
+| [捲動深度海洋](techniques/scroll-depth-ocean/) | WebGL／捲動敘事 | neal.fun/deep-sea | 2026-12-15 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/scroll-depth-ocean/demo.html) |
+| [關鍵影格時間循環](techniques/keyframe-day-cycle/) | 遊戲系統 | bruno-simon.com | 2026-12-15 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/keyframe-day-cycle/demo.html) |
+| [輸入動作分情境](techniques/input-action-contexts/) | 輸入／遊戲系統 | bruno-simon.com | 2026-12-15 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/input-action-contexts/demo.html) |
 
 ## 已拆網站
 
@@ -22,6 +25,8 @@
 | stripe.com | 2 | [sites/stripe.com.md](sites/stripe.com.md) |
 | slither.io | 1 | [sites/slither.io.md](sites/slither.io.md) |
 | agar.io | 1 | [sites/agar.io.md](sites/agar.io.md) |
+| neal.fun/deep-sea | 1 | [sites/neal.fun-deep-sea.md](sites/neal.fun-deep-sea.md) |
+| bruno-simon.com | 2 | [sites/bruno-simon.com.md](sites/bruno-simon.com.md) |
 
 ## 原則
 
