@@ -17,6 +17,10 @@
 | [捲動深度海洋](techniques/scroll-depth-ocean/) | WebGL／捲動敘事 | neal.fun/deep-sea | 2026-12-15 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/scroll-depth-ocean/demo.html) |
 | [關鍵影格時間循環](techniques/keyframe-day-cycle/) | 遊戲系統 | bruno-simon.com | 2026-12-15 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/keyframe-day-cycle/demo.html) |
 | [輸入動作分情境](techniques/input-action-contexts/) | 輸入／遊戲系統 | bruno-simon.com | 2026-12-15 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/input-action-contexts/demo.html) |
+| [遊戲磚曝光＋停留追蹤](techniques/tile-viewability-tracker/) | 數據／效能 | poki.com | 2026-12-16 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/tile-viewability-tracker/demo.html) |
+| [滑過才建立的影片預覽](techniques/hover-video-preview/) | 媒體／效能 | poki.com | 2026-12-16 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/hover-video-preview/demo.html) |
+| [捲動收合畫框](techniques/scroll-settle-frame/) | CSS／捲動動畫 | linear.app | 2026-12-16 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/scroll-settle-frame/demo.html) |
+| [邊框光束掃過](techniques/border-shine-sweep/) | CSS／UI 特效 | linear.app | 2026-12-16 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/border-shine-sweep/demo.html) |
 
 ## 已拆網站
 
@@ -27,6 +31,8 @@
 | agar.io | 1 | [sites/agar.io.md](sites/agar.io.md) |
 | neal.fun/deep-sea | 1 | [sites/neal.fun-deep-sea.md](sites/neal.fun-deep-sea.md) |
 | bruno-simon.com | 2 | [sites/bruno-simon.com.md](sites/bruno-simon.com.md) |
+| poki.com | 2 | [sites/poki.com.md](sites/poki.com.md) |
+| linear.app | 2 | [sites/linear.app.md](sites/linear.app.md) |
 
 ## 原則
 
