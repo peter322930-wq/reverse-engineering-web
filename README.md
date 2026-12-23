@@ -21,6 +21,9 @@
 | [滑過才建立的影片預覽](techniques/hover-video-preview/) | 媒體／效能 | poki.com | 2026-12-16 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/hover-video-preview/demo.html) |
 | [捲動收合畫框](techniques/scroll-settle-frame/) | CSS／捲動動畫 | linear.app | 2026-12-16 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/scroll-settle-frame/demo.html) |
 | [邊框光束掃過](techniques/border-shine-sweep/) | CSS／UI 特效 | linear.app | 2026-12-16 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/border-shine-sweep/demo.html) |
+| [捲動位置運算式](techniques/scroll-position-expressions/) | 捲動動畫／動畫系統 | apple.com/airpods-pro | 2026-12-23 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/scroll-position-expressions/demo.html) |
+| [透明影片支援偵測](techniques/alpha-video-probe/) | 媒體／功能偵測 | apple.com/airpods-pro | 2026-12-23 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/alpha-video-probe/demo.html) |
+| [座標雜湊裝飾格子](techniques/coord-hash-grid/) | CSS／程序化裝飾 | github.com/home | 2026-12-23 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/coord-hash-grid/demo.html) |
 
 ## 已拆網站
 
@@ -33,6 +36,8 @@
 | bruno-simon.com | 2 | [sites/bruno-simon.com.md](sites/bruno-simon.com.md) |
 | poki.com | 2 | [sites/poki.com.md](sites/poki.com.md) |
 | linear.app | 2 | [sites/linear.app.md](sites/linear.app.md) |
+| apple.com/airpods-pro | 2 | [sites/apple.com-airpods-pro.md](sites/apple.com-airpods-pro.md) |
+| github.com/home | 1 | [sites/github.com-home.md](sites/github.com-home.md) |
 
 ## 原則
 

@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>座標雜湊裝飾格子 coord-hash-grid</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0c0e13; color: #e8e8ea; font: 16px/1.6 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; padding: 28px 20px 60px; }
+  main { width: min(1100px, 100%); margin: 0 auto; }
+  h1 { font-size: clamp(24px, 4vw, 36px); margin: 0 0 4px; }
+  .lead { color: #9aa0ad; margin: 0 0 18px; max-width: 46em; }
+  h2 { font-size: 15px; color: #b9c0cf; margin: 22px 0 8px; font-weight: 600; }
+  code { background: #1b1e27; padding: 1px 6px; border-radius: 4px; color: #ffd27a; font-size: .92em; }
+
+  .band { position: relative; border: 1px solid #252a37; border-radius: 12px; overflow: hidden; background: #10131a; aspect-ratio: 25 / 8; touch-action: none; }
+  .grid { position: absolute; inset: 0; display: grid; pointer-events: none;
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), minmax(0, 1fr)); }
+  /* 每格兩層：::before 是平常的淡色底紋，::after 是被點亮時的顏色 */
+  .cell { position: relative; min-width: 0; min-height: 0; }
+  .cell::before, .cell::after { content: ""; position: absolute; inset: 0; }
+  .cell::before { background: var(--base-color); opacity: var(--base-opacity); }
+  .cell::after { background: var(--lit-color); opacity: 0; transition: opacity .3s ease-out; transition-delay: var(--off-delay); }
+  /* 點亮：馬上亮（延遲 0）；熄掉：照每格自己的延遲慢慢暗 → 自然的拖尾 */
+  .cell[data-lit]::after { opacity: var(--lit-opacity); transition-delay: 0s; }
+  @media (prefers-reduced-motion: reduce) { .cell::after { transition: none; } }
+
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 720px) { .pair { grid-template-columns: 1fr; } }
+  .pair .band { aspect-ratio: 25 / 8; }
+  .cap { font-size: 13px; color: #8a91a1; margin-top: 6px; }
+  button { background: #2a3350; color: #fff; border: 1px solid #3a4568; border-radius: 8px; padding: 6px 14px; font: inherit; cursor: pointer; margin-top: 10px; }
+  button:hover { background: #344068; }
+  .stat { font: 13px ui-monospace, Consolas, monospace; color: #9aa0ad; margin-top: 8px; }
+  .stat b { color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>座標雜湊裝飾格子</h1>
+  <p class="lead">每一格的顏色、亮度、熄滅延遲都不是亂數，而是用「第幾欄、第幾列」做整數運算算出來的。看起來很隨機，但每次重整、伺服器和瀏覽器各算一次，結果都一模一樣。滑鼠（或手指）在上面移動會點亮附近的格子，離開後照各格的延遲熄掉。</p>
+
+  <div class="band" id="band"><div class="grid" id="main" style="--cols:25;--rows:8"></div></div>
+  <div class="stat">目前點亮 <b id="nLit">0</b> 格｜拖尾保留 <b id="nTrail">0</b> 格（上限 20）｜<span id="who">自動巡邏中，把滑鼠移上去試試</span></div>
+
+  <h2>對照：同一套規則，雜湊 vs 亂數</h2>
+  <div class="pair">
+    <div>
+      <div class="band"><div class="grid" id="hashGrid" style="--cols:25;--rows:8"></div></div>
+      <div class="cap">座標雜湊：按幾次都一樣（指紋 <b id="fpHash"></b>）</div>
+    </div>
+    <div>
+      <div class="band"><div class="grid" id="randGrid" style="--cols:25;--rows:8"></div></div>
+      <div class="cap">Math.random()：每次都不同（指紋 <b id="fpRand"></b>）</div>
+    </div>
+  </div>
+  <button id="regen">兩邊都重新產生</button>
+</main>
+
+<script>
+'use strict';
+const COLS = 25, ROWS = 8;
+const PALETTE = ['#1f9d55', '#1f9d55', '#1f9d55', '#4ade80', '#4ade80', '#f9a8d4', '#c4a1ff', '#7dd3fc', '#fcd34d', '#7dd3fc', '#fb923c'];
+
+/* 三角波鋸齒：欄位每 7 格折返一次，回傳這一欄的鋸齒落在第幾列 */
+const zig = (x, shift) => Math.round(7 * Math.abs(((x + shift) / 7) % 2 - 1));
+
+/* 座標雜湊：兩個質數各乘一次、再加一項 x*y 打散，最後對質數取餘數 → 0~1
+   三組不同的係數給三種用途（延遲、顏色、底紋濃度），彼此看不出關聯 */
+const hash01 = (x, y, a, b, c, m) => ((a * x + b * y + c * x * y) % m) / (m - 1);
+
+function makeCell(x, y, rnd) {
+  // rnd 有給就改用亂數（只給對照組用），沒給就全部用座標雜湊
+  const r1 = rnd ? rnd() : hash01(x, y, 37, 61, 17, 101);
+  const r2 = rnd ? rnd() : hash01(x, y, 17, 31, 7, 101);
+  const colorIdx = rnd ? Math.floor(rnd() * PALETTE.length) : (13 * x + 29 * y + 7 * x * y) % PALETTE.length;
+
+  // 花紋：三條錯開的鋸齒線＋其中一條加粗一格
+  const onThin = y === zig(x, 3);
+  const onPattern = y === zig(x, 0) || y - 1 === zig(x, 0) || y === zig(x, 7) || onThin;
+
+  const baseOpacity = onPattern ? Math.round(r2 * 0.3 * 100) / 100 * (onThin ? 0.4 : 1) : 0;
+  return {
+    x, y, key: x + '-' + y, onPattern,
+    vars: {
+      '--base-color': onPattern ? '#a7bbad' : 'transparent',
+      '--base-opacity': baseOpacity,
+      '--lit-color': PALETTE[colorIdx],
+      '--lit-opacity': onPattern ? 1 : 0.7,
+      '--off-delay': (1 + 0.5 * r1 * r1).toFixed(3) + 's'      // 平方讓大部分格子偏快、少數拖很久
+    }
+  };
+}
+
+function build(container, rnd) {
+  container.textContent = '';
+  const cells = [];
+  for (let i = 0; i < COLS * ROWS; i++) {
+    const c = makeCell(i % COLS, Math.floor(i / COLS), rnd);
+    const el = document.createElement('span');
+    el.className = 'cell';
+    for (const k in c.vars) el.style.setProperty(k, c.vars[k]);
+    c.el = el; cells.push(c); container.appendChild(el);
+  }
+  return cells;
+}
+// 把整張格子的樣式壓成一個短指紋，用來證明「有沒有變」
+function fingerprint(cells) {
+  let h = 2166136261;
+  for (const c of cells) for (const k in c.vars) { const s = String(c.vars[k]); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+/* ---------- 主格子：焦點範圍＋最近 20 格拖尾 ---------- */
+const cells = build(document.getElementById('main'));
+const byKey = new Map(cells.map(c => [c.key, c]));
+let focused = [];           // 目前焦點範圍內的格子 key
+let trail = [];             // 剛離開焦點的格子，最多留 20 個，繼續維持點亮
+const TRAIL_MAX = 20;
+
+function setFocus(col, row, radius) {
+  const next = [];
+  if (col !== null) {
+    for (const c of cells) {
+      if (!c.onPattern) continue;                           // 只點亮花紋上的格子
+      if (Math.abs(c.x - col) <= radius && Math.abs(c.y - row) <= radius) next.push(c.key);
+    }
+  }
+  const nextSet = new Set(next);
+  const left = focused.filter(k => !nextSet.has(k));        // 這一次剛離開焦點的
+  const leftSet = new Set(left);
+  trail = [...left, ...trail.filter(k => !nextSet.has(k) && !leftSet.has(k))].slice(0, TRAIL_MAX);
+  focused = next;
+
+  const lit = new Set([...focused, ...trail]);
+  for (const c of cells) {
+    const on = lit.has(c.key);
+    if (on !== c.lit) { c.lit = on; on ? c.el.setAttribute('data-lit', '') : c.el.removeAttribute('data-lit'); }
+  }
+  document.getElementById('nLit').textContent = lit.size;
+  document.getElementById('nTrail').textContent = trail.length;
+}
+
+const band = document.getElementById('band');
+let manual = false, autoT = 0, lastCell = '';
+function pointerToCell(e) {
+  const r = band.getBoundingClientRect();
+  return [Math.min(COLS - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * COLS))),
+          Math.min(ROWS - 1, Math.max(0, Math.floor((e.clientY - r.top) / r.height * ROWS)))];
+}
+band.addEventListener('pointermove', e => {
+  manual = true;
+  const [cx, cy] = pointerToCell(e), id = cx + ',' + cy;
+  if (id === lastCell) return;                              // 同一格內移動不重算
+  lastCell = id;
+  setFocus(cx, cy, 2);
+  document.getElementById('who').textContent = '滑鼠在第 ' + cx + ' 欄、第 ' + cy + ' 列';
+});
+band.addEventListener('pointerleave', () => {
+  manual = false; lastCell = '';
+  setFocus(null);
+  document.getElementById('who').textContent = '自動巡邏中，把滑鼠移上去試試';
+});
+// 沒人碰的時候自己沿著鋸齒線走，讓畫面有東西看
+setInterval(() => {
+  if (manual) return;
+  autoT = (autoT + 1) % (COLS + 6);
+  const col = autoT - 3;
+  setFocus(col, zig(Math.max(0, Math.min(COLS - 1, col)), 0), 2);
+}, 220);
+
+/* ---------- 對照組 ---------- */
+function regen() {
+  document.getElementById('fpHash').textContent = fingerprint(build(document.getElementById('hashGrid')));
+  document.getElementById('fpRand').textContent = fingerprint(build(document.getElementById('randGrid'), Math.random));
+  // 對照組直接把花紋全部點亮，方便比較顏色分佈
+  document.querySelectorAll('#hashGrid .cell, #randGrid .cell').forEach(el => el.setAttribute('data-lit', ''));
+}
+document.getElementById('regen').addEventListener('click', regen);
+regen();
+window.__grid = { cells, fingerprint, setFocus, get state() { return { focused, trail }; } };
+</script>
+</body>
+</html>

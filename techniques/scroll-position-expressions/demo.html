@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>捲動位置運算式 scroll-position-expressions</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b0c10; color: #e8e8ea; font: 16px/1.6 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  .intro, .outro { min-height: 90vh; display: grid; place-content: center; text-align: center; padding: 24px; }
+  .intro h1 { font-size: clamp(26px, 5vw, 46px); margin: 0 0 8px; }
+  .intro p, .outro p { color: #9aa0ad; max-width: 34em; margin: 6px auto; }
+  code { background: #1b1e27; padding: 1px 6px; border-radius: 4px; color: #ffd27a; font-size: .92em; }
+
+  /* 整段的「可捲動長度」寫成一個 CSS 變數，運算式用 css(--scroll-height) 讀它 */
+  .scrub { --scroll-height: 300vh; position: relative; height: calc(100vh + var(--scroll-height)); }
+  .stage { position: sticky; top: 0; height: 100vh; overflow: hidden; }
+  canvas { width: 100%; height: 100%; display: block; }
+  .copy { position: absolute; left: 6vw; top: 28vh; max-width: 20em; opacity: 0; will-change: opacity, transform; }
+  .copy h2 { margin: 0 0 6px; font-size: clamp(22px, 3.4vw, 36px); }
+  .copy p { margin: 0; color: #b6bcc8; }
+
+  .hud { position: fixed; right: 12px; bottom: 12px; z-index: 5; width: min(520px, calc(100vw - 24px)); background: #12141bee; border: 1px solid #2a2e3a; border-radius: 10px; padding: 10px 12px; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+  .hud table { width: 100%; border-collapse: collapse; }
+  .hud td, .hud th { padding: 2px 4px; text-align: left; vertical-align: top; }
+  .hud th { color: #7f8696; font-weight: 400; }
+  .hud .expr { color: #ffd27a; word-break: break-all; }
+  .hud .bar { height: 4px; background: #242836; border-radius: 2px; overflow: hidden; min-width: 50px; margin-top: 6px; }
+  .hud .bar i { display: block; height: 100%; width: 0; background: #6ad1ff; }
+  .hud .row2 { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; color: #9aa0ad; align-items: center; }
+  .hud b { color: #fff; }
+  .hud input { vertical-align: middle; }
+</style>
+</head>
+<body>
+
+<section class="intro">
+  <h1>捲動位置運算式</h1>
+  <p>往下捲。每個動畫的起點、終點都不是寫死的像素，而是一句運算式，例如 <code>a0t + 0.3 * css(--scroll-height)</code>。</p>
+  <p>視窗改大小時只要重算運算式，動畫就會自動對齊新的版面。右下角可以看到每句運算式算出來的像素。</p>
+</section>
+
+<section class="scrub" id="scrub">
+  <div class="stage">
+    <!-- 主畫面：進度 0→1 對應整段捲動 -->
+    <canvas id="cv" data-kf='[{"name":"主畫面 scrub","start":"a0t","end":"a0b - 100vh","scrub":true}]'></canvas>
+
+    <div class="copy" data-kf='[
+      {"name":"文字一 進場","start":"a0t + 0.05 * css(--scroll-height)","end":"a0t + 0.15 * css(--scroll-height)","opacity":[0,1],"y":[40,0]},
+      {"name":"文字一 退場","start":"a0t + 0.30 * css(--scroll-height)","end":"a0t + 0.40 * css(--scroll-height)","opacity":[1,0],"y":[0,-40]}]'>
+      <h2>合起來</h2><p>進度還小，圓環疊在一起慢慢轉。</p>
+    </div>
+    <div class="copy" data-kf='[
+      {"name":"文字二 進場","start":"a0t + 0.40 * css(--scroll-height)","end":"a0t + 0.50 * css(--scroll-height)","opacity":[0,1],"y":[40,0]},
+      {"name":"文字二 退場","start":"a0b - (100vh + 0.35 * css(--scroll-height))","end":"a0b - (100vh + 0.25 * css(--scroll-height))","opacity":[1,0],"y":[0,-40]}]'>
+      <h2>拆開來</h2><p>捲到中段，每一層分開。這段的退場是從區塊「底部」往回算的。</p>
+    </div>
+    <div class="copy" data-kf='[
+      {"name":"文字三 進場","start":"a0b - (100vh + 0.2 * css(--scroll-height))","end":"a0b - (100vh + 0.1 * css(--scroll-height))","opacity":[0,1],"y":[40,0]}]'>
+      <h2>再合起來</h2><p>快到底了，轉完一圈回到原樣。</p>
+    </div>
+  </div>
+</section>
+
+<section class="outro">
+  <p>結束。試試把視窗拉寬拉窄、或改下面的「區塊長度」，所有關鍵點會跟著重算，不用改任何數字。</p>
+</section>
+
+<div class="hud">
+  <table>
+    <thead><tr><th>關鍵影格</th><th>起點運算式 → px</th><th>終點 → px</th><th>進度</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div class="row2">
+    <span>捲動位置 <b id="sy">0</b>px</span>
+    <span>畫格 <b id="frame">0.00</b></span>
+    <span>rAF <b id="ticks">0</b> 次／重畫 <b id="draws">0</b> 次</span>
+  </div>
+  <div class="row2">
+    <label>區塊長度 <input id="len" type="range" min="150" max="500" value="300"> <b id="lenv">300vh</b></label>
+    <label>平滑 <input id="ease" type="range" min="5" max="100" value="100"> <b id="easev">1.00</b></label>
+  </div>
+</div>
+
+<script>
+'use strict';
+/* ---------- 1. 運算式編譯器：字串 → (ctx) => 像素 ----------
+   文法：expr   = term (('+'|'-') term)*
+         term   = unary (('*'|'/') unary)*
+         unary  = '-' unary | primary
+         primary= 數字[vh|vw|px] | a<編號>(t|b|h) | css(--變數) | '(' expr ')'
+   a0t = 第 0 個錨點元素的頂端（文件座標）、a0b = 底端、a0h = 高度            */
+function compile(src) {
+  const re = /\s*(?:(css)\(\s*(--[\w-]+)\s*\)|a(\d+)([tbh])|(\d*\.?\d+)(vh|vw|px)?|([-+*\/()]))/y;
+  const toks = [];
+  re.lastIndex = 0;
+  while (re.lastIndex < src.length) {
+    if (/^\s*$/.test(src.slice(re.lastIndex))) break;
+    const m = re.exec(src);
+    if (!m) throw new SyntaxError('看不懂的運算式：' + src);
+    if (m[1]) toks.push({ k: 'css', name: m[2] });
+    else if (m[3] !== undefined) toks.push({ k: 'anchor', i: +m[3], side: m[4] });
+    else if (m[5] !== undefined) toks.push({ k: 'num', v: +m[5], unit: m[6] || '' });
+    else toks.push({ k: m[7] });
+  }
+  let p = 0;
+  const peek = () => toks[p] && toks[p].k;
+  function expr() {
+    let l = term();
+    while (peek() === '+' || peek() === '-') {
+      const op = toks[p++].k, a = l, b = term();
+      l = op === '+' ? c => a(c) + b(c) : c => a(c) - b(c);
+    }
+    return l;
+  }
+  function term() {
+    let l = unary();
+    while (peek() === '*' || peek() === '/') {
+      const op = toks[p++].k, a = l, b = unary();
+      l = op === '*' ? c => a(c) * b(c) : c => a(c) / b(c);
+    }
+    return l;
+  }
+  function unary() {
+    if (peek() === '-') { p++; const a = unary(); return c => -a(c); }
+    return primary();
+  }
+  function primary() {
+    const t = toks[p++];
+    if (!t) throw new SyntaxError('運算式不完整：' + src);
+    if (t.k === 'num') return c => unitPx(t.v, t.unit, c);
+    if (t.k === 'anchor') return c => c.anchor(t.i)[t.side];
+    if (t.k === 'css') return c => c.cssVar(t.name);
+    if (t.k === '(') { const e = expr(); if (!toks[p] || toks[p++].k !== ')') throw new SyntaxError('少了右括號：' + src); return e; }
+    throw new SyntaxError('位置不對的符號 ' + t.k + '：' + src);
+  }
+  const fn = expr();
+  if (p < toks.length) throw new SyntaxError('多出來的東西：' + src);
+  return fn;
+}
+function unitPx(v, unit, c) {
+  return unit === 'vh' ? v * c.vh / 100 : unit === 'vw' ? v * c.vw / 100 : v;
+}
+
+/* ---------- 2. 量版面（只在 resize 時做，捲動時不碰 DOM 量測） ---------- */
+function makeCtx(anchors) {
+  const vh = window.innerHeight, vw = document.documentElement.clientWidth, sy = window.scrollY;
+  const rects = anchors.map(el => { const r = el.getBoundingClientRect(); return { t: r.top + sy, b: r.bottom + sy, h: r.height }; });
+  const ctx = {
+    vh, vw,
+    anchor: i => rects[i],
+    cssVar(name) {                      // css(--x) 讀錨點 0 的自訂屬性，帶單位就換算
+      const raw = getComputedStyle(anchors[0]).getPropertyValue(name).trim();
+      const m = /^(-?\d*\.?\d+)(vh|vw|px)?$/.exec(raw);
+      return m ? unitPx(+m[1], m[2] || '', ctx) : 0;
+    }
+  };
+  return ctx;
+}
+
+/* ---------- 3. 收集關鍵影格 ---------- */
+const scrubEl = document.getElementById('scrub');
+const anchors = [scrubEl];
+const keyframes = [];
+document.querySelectorAll('[data-kf]').forEach(el => {
+  JSON.parse(el.dataset.kf).forEach(def => {
+    keyframes.push({ el, def, startFn: compile(def.start), endFn: compile(def.end), start: 0, end: 1, p: -1 });
+  });
+});
+
+const rowsEl = document.getElementById('rows');
+keyframes.forEach(k => {
+  const tr = document.createElement('tr');
+  tr.innerHTML = '<td></td><td><span class="expr"></span><br>→ <b></b></td><td><span class="expr"></span><br>→ <b></b></td><td><b></b><div class="bar"><i></i></div></td>';
+  tr.children[0].textContent = k.def.name;
+  tr.children[1].querySelector('.expr').textContent = k.def.start;
+  tr.children[2].querySelector('.expr').textContent = k.def.end;
+  k.row = tr; rowsEl.appendChild(tr);
+});
+
+function measure() {
+  const ctx = makeCtx(anchors);
+  keyframes.forEach(k => {
+    k.start = k.startFn(ctx); k.end = k.endFn(ctx);
+    k.row.children[1].querySelector('b').textContent = Math.round(k.start) + 'px';
+    k.row.children[2].querySelector('b').textContent = Math.round(k.end) + 'px';
+    k.p = -1;
+  });
+  resizeCanvas();
+  kick();
+}
+
+/* ---------- 4. 每幀：捲動位置 → 各關鍵影格進度 ---------- */
+const cv = document.getElementById('cv'), g = cv.getContext('2d');
+let dpr = 1, smoothY = window.scrollY, ease = 1, running = false;
+let ticks = 0, draws = 0, lastFrame = -1;
+const $ = id => document.getElementById(id);
+
+function resizeCanvas() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = Math.round(cv.clientWidth * dpr); cv.height = Math.round(cv.clientHeight * dpr);
+  lastFrame = -1;
+}
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+function tick() {
+  ticks++;
+  const target = window.scrollY;
+  smoothY += (target - smoothY) * ease;
+  if (Math.abs(target - smoothY) < 0.5) smoothY = target;
+
+  // 同一個元素可能有好幾段關鍵影格：位置在哪一段就用哪一段；都不在就取最近的一段端點
+  const perEl = new Map();
+  keyframes.forEach(k => {
+    const p = clamp01((smoothY - k.start) / (k.end - k.start || 1));
+    if (p !== k.p) {
+      k.p = p;
+      k.row.children[3].querySelector('b').textContent = p.toFixed(2);
+      k.row.children[3].querySelector('i').style.width = (p * 100) + '%';
+    }
+    if (k.def.scrub) {
+      // 重點：進度先無條件捨去到小數兩位，值沒變就不重畫（原站是不重設影片 currentTime）
+      const frame = Math.floor(p * 100) / 100;
+      if (frame !== lastFrame) { lastFrame = frame; draws++; draw(frame); $('frame').textContent = frame.toFixed(2); }
+      return;
+    }
+    const cur = perEl.get(k.el);
+    const active = smoothY >= k.start;      // 已經過起點的最後一段說了算
+    if (!cur || active) perEl.set(k.el, k);
+  });
+  perEl.forEach((k, el) => {
+    if (k.def.opacity) el.style.opacity = lerp(k.def.opacity[0], k.def.opacity[1], k.p).toFixed(3);
+    if (k.def.y) el.style.transform = 'translate3d(0,' + lerp(k.def.y[0], k.def.y[1], k.p).toFixed(1) + 'px,0)';
+  });
+
+  $('sy').textContent = Math.round(smoothY);
+  $('ticks').textContent = ticks; $('draws').textContent = draws;
+
+  if (smoothY !== target) requestAnimationFrame(tick);   // 還沒追上才繼續跑
+  else running = false;                                    // 停在原地就不佔用 rAF
+}
+function kick() { if (!running) { running = true; requestAnimationFrame(tick); } }
+
+/* ---------- 5. 示範用的畫面：用進度畫一組會旋轉、會拆開的圓環 ---------- */
+function draw(q) {
+  const w = cv.width, h = cv.height;
+  g.clearRect(0, 0, w, h);
+  const cx = w * (w > h ? 0.44 : 0.5), cy = h / 2, R = Math.min(w, h) * 0.3;
+  const rot = q * Math.PI * 2, spread = Math.sin(q * Math.PI);
+  for (let ring = 0; ring < 7; ring++) {
+    const off = (ring - 3) * R * 0.1 * (1 + spread * 2.4);
+    const rr = R * (1 - Math.abs(ring - 3) * 0.1);
+    g.fillStyle = 'hsl(' + (195 + ring * 16 + q * 90) + ' 85% 66%)';
+    for (let i = 0; i < 56; i++) {
+      const a = i / 56 * Math.PI * 2 + rot + ring * 0.35;
+      const z = Math.sin(a), s = (z + 1.5) / 2.5;
+      g.globalAlpha = 0.18 + 0.82 * s * s;
+      g.beginPath();
+      g.arc(cx + Math.cos(a) * rr, cy + off + z * rr * 0.26, dpr * (0.8 + 2.4 * s), 0, 6.2832);
+      g.fill();
+    }
+  }
+  g.globalAlpha = 1;
+}
+
+/* ---------- 6. 事件 ---------- */
+window.addEventListener('scroll', kick, { passive: true });
+window.addEventListener('resize', measure);
+$('len').addEventListener('input', e => {
+  scrubEl.style.setProperty('--scroll-height', e.target.value + 'vh');
+  $('lenv').textContent = e.target.value + 'vh';
+  measure();                                  // 版面變了 → 重算全部運算式
+});
+$('ease').addEventListener('input', e => { ease = e.target.value / 100; $('easev').textContent = ease.toFixed(2); });
+measure();
+window.__demo = { compile, keyframes };       // 方便在主控台試運算式
+</script>
+</body>
+</html>

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>透明影片支援偵測 alpha-video-probe</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: #0d0f14; color: #e8e8ea; font: 16px/1.6 system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; display: grid; place-items: center; padding: 24px; }
+  main { width: min(880px, 100%); }
+  h1 { font-size: clamp(24px, 4vw, 36px); margin: 0 0 4px; }
+  .lead { color: #9aa0ad; margin: 0 0 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .card { background: #151821; border: 1px solid #272b38; border-radius: 12px; padding: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; color: #b9c0cf; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font: 13px/1.6 ui-monospace, Consolas, monospace; }
+  td { padding: 3px 4px; border-top: 1px solid #222634; }
+  td:last-child { text-align: right; }
+  .ok { color: #6fe39a; } .no { color: #ff8d8d; } .wait { color: #9aa0ad; }
+  /* 會動的彩色背景：影片真的透明才看得到它從後面透出來 */
+  .scene { position: relative; height: 240px; border-radius: 10px; overflow: hidden;
+    background: repeating-linear-gradient(45deg, #2b3350 0 18px, #1c2238 18px 36px); background-size: 51px 51px; animation: slide 2s linear infinite; }
+  @keyframes slide { to { background-position: 51px 0; } }
+  .scene video, .scene .fallback { position: absolute; left: 50%; top: 50%; width: 200px; height: 200px; transform: translate(-50%, -50%); }
+  .scene .fallback { display: none; }
+  .scene.use-fallback video { display: none; }
+  .scene.use-fallback .fallback { display: block; }
+  /* 不支援透明影片時的替代：純 CSS 畫一樣的東西 */
+  .fallback::before { content: ""; position: absolute; inset: 15px; border: 5px solid #ffb04acc; border-radius: 50%; }
+  .fallback i { position: absolute; inset: 0; animation: spin 1.5s linear infinite; }
+  .fallback i::after { content: ""; position: absolute; left: calc(50% + 53px - 31px); top: calc(50% - 31px); width: 62px; height: 62px; border-radius: 50%; background: #ffaa46; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .tag { display: inline-block; margin-top: 10px; padding: 2px 10px; border-radius: 99px; background: #222738; font-size: 13px; }
+  button { background: #2a3350; color: #fff; border: 1px solid #3a4568; border-radius: 8px; padding: 6px 14px; font: inherit; cursor: pointer; margin-top: 12px; margin-right: 6px; }
+  button:hover { background: #344068; }
+  small { color: #7f8696; display: block; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>透明影片支援偵測</h1>
+  <p class="lead">先偷偷播一支只有幾百位元組的透明測試片，畫到 canvas 讀一個像素的透明度，就知道這個瀏覽器能不能放「有透明背景的影片」，再決定走影片還是替代方案。</p>
+
+  <div class="grid">
+    <div class="card">
+      <h2>偵測結果</h2>
+      <table>
+        <tr><td>透明測試片（VP9＋alpha，701 bytes）</td><td id="r-alpha" class="wait">偵測中…</td></tr>
+        <tr><td>對照組：不透明測試片（596 bytes）</td><td id="r-opaque" class="wait">偵測中…</td></tr>
+        <tr><td>讀到的像素透明度（0＝全透明）</td><td id="r-px" class="wait">—</td></tr>
+        <tr><td>偵測花費</td><td id="r-ms" class="wait">—</td></tr>
+        <tr><td>結論</td><td id="r-final" class="wait">—</td></tr>
+      </table>
+      <button id="again">重新偵測</button>
+      <button id="force">模擬不支援</button>
+      <small>載入失敗、卡住（stalled）、被中止（abort）、逾時都一律當成「不支援」，寧可走替代方案也不要讓畫面出現黑底方塊。</small>
+    </div>
+
+    <div class="card">
+      <h2>依結果選擇要放什麼</h2>
+      <div class="scene" id="scene">
+        <video id="clip" muted loop playsinline></video>
+        <div class="fallback"><i></i></div>
+      </div>
+      <span class="tag" id="mode">等待偵測…</span>
+      <small>條紋背景從圓圈周圍透出來＝影片真的有透明通道。</small>
+    </div>
+  </div>
+</main>
+
+<script>
+'use strict';
+// 兩支測試片都是用 ffmpeg 自己產生的 16×16、0.2 秒純色片（一支全透明、一支不透明）
+const PROBE_ALPHA  = 'data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAKNEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggE4TbuMU6uEHFO7a1OsggJ37AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjMuMTYuMTAwV0GNTGF2ZjYzLjE2LjEwMESJiEBpAAAAAAAAFlSua9uuAQAAAAAAAFLXgQFzxYhKN0ASTOh9E5yBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhAP5QKrglLCBELqBEJqBAlPAgQFVsIRVuYEBVe6BAewBAAAAAAAAAgAAElTDZ0CAc3OgY8CAZ8iaRaOHRU5DT0RFUkSHjUxhdmY2My4xNi4xMDBzc9pjwItjxYhKN0ASTOh9E2fIpUWjh0VOQ09ERVJEh5hMYXZjNjMuMjQuMTAwIGxpYnZweC12cDlnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjIwMDAwMDAwMAAfQ7Z1QLPngQCgyKGggQAAAIJJg0IAAPAA9gA4JBwY9gAAMGAAABC///BJwAB1oaOmoe6BAaWcgkmDQgAA8AD2ADgkHBj2AAAwYAAAEL//8utAAKCxoZOBAEMAhgBAkhwAWQAAAyAAAEJAdaGWppTugQGlj4YAQJIcAFkAAAMgAABCQPuBvaCxoZOBAIUAhgBAkpwAWAAAAyAAAEJAdaGWppTugQGlj4YAQJKcAFgAAAMgAABCQPuBvhxTu2uRu4+zgQC3iveBAfGCAb7wgQM=';
+const PROBE_OPAQUE = 'data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAIkEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggE0TbuMU6uEHFO7a1OsggIO7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjMuMTYuMTAwV0GNTGF2ZjYzLjE2LjEwMESJiEBpAAAAAAAAFlSua9euAQAAAAAAAE7XgQFzxYgKxVTUDl4Q1JyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhAP5QKrgkLCBELqBEJqBAlWwhFW5gQFV7oEA7AEAAAAAAAACAAASVMNnQIBzc6BjwIBnyJpFo4dFTkNPREVSRIeNTGF2ZjYzLjE2LjEwMHNz2mPAi2PFiArFVNQOXhDUZ8ilRaOHRU5DT0RFUkSHmExhdmM2My4yNC4xMDAgbGlidnB4LXZwOWfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDAuMjAwMDAwMDAwAB9DtnXP54EAo6CBAACAgkmDQgAA8AD2ADgkHBj2AAAwYAAAEL//8EnAAKOTgQBDAIYAQJIcAFkAAAMgAABCQKOTgQCFAIYAQJKcAFgAAAMgAABCQBxTu2uRu4+zgQC3iveBAfGCAbrwgQM=';
+// 示範用的透明短片（128×128、1.5 秒、小球繞圈），一樣是 ffmpeg 自己畫的
+const CLIP = 'data:video/webm;base64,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';
+
+/**
+ * 播一支測試片、畫到 canvas、讀左上角像素的 alpha。
+ * 回傳 { ok: 有成功解碼, alpha: 0~255 或 null, reason }。任何失敗都不丟例外。
+ */
+function probeVideoAlpha(src, timeoutMs) {
+  return new Promise(resolve => {
+    const v = document.createElement('video');
+    let done = false;
+    const finish = (ok, alpha, reason) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      v.removeAttribute('src'); v.load();        // 用完馬上放掉解碼器
+      resolve({ ok, alpha, reason });
+    };
+    const timer = setTimeout(() => finish(false, null, '逾時'), timeoutMs || 3000);
+    v.muted = true; v.autoplay = true; v.loop = false; v.playsInline = true;
+    v.addEventListener('loadeddata', () => {
+      try {
+        const c = document.createElement('canvas');
+        c.width = c.height = 1;
+        const x = c.getContext('2d', { willReadFrequently: true });
+        if (!x) return finish(false, null, '沒有 canvas 2D');
+        x.drawImage(v, 0, 0, 1, 1);
+        finish(true, x.getImageData(0, 0, 1, 1).data[3], '已解碼');
+      } catch (e) { finish(false, null, '讀像素失敗'); }
+    });
+    ['error', 'stalled', 'abort'].forEach(ev => v.addEventListener(ev, () => finish(false, null, ev)));
+    v.src = src;
+  });
+}
+
+const $ = id => document.getElementById(id);
+function show(id, text, cls) { const el = $(id); el.textContent = text; el.className = cls; }
+
+async function run(forceUnsupported) {
+  ['r-alpha', 'r-opaque'].forEach(id => show(id, '偵測中…', 'wait'));
+  const t0 = performance.now();
+  const [a, o] = await Promise.all([probeVideoAlpha(PROBE_ALPHA), probeVideoAlpha(PROBE_OPAQUE)]);
+  const ms = performance.now() - t0;
+
+  show('r-alpha', a.ok ? 'alpha=' + a.alpha : '失敗（' + a.reason + '）', a.ok && a.alpha === 0 ? 'ok' : 'no');
+  show('r-opaque', o.ok ? 'alpha=' + o.alpha : '失敗（' + o.reason + '）', o.ok && o.alpha === 255 ? 'ok' : 'no');
+  show('r-px', a.ok ? String(a.alpha) : '—', a.ok ? 'ok' : 'wait');
+  show('r-ms', ms.toFixed(0) + ' ms', 'ok');
+
+  // 判定只看透明片：解得開而且像素真的是全透明才算支援
+  const supported = !forceUnsupported && a.ok && a.alpha === 0;
+  show('r-final', supported ? '支援透明影片' : (forceUnsupported ? '（模擬）不支援' : '不支援 → 走替代'), supported ? 'ok' : 'no');
+
+  const scene = $('scene'), clip = $('clip');
+  scene.classList.toggle('use-fallback', !supported);
+  document.documentElement.classList.toggle('alpha-video', supported);   // 原站也是掛一個全站 class 給 CSS 用
+  if (supported) {
+    if (!clip.src) clip.src = CLIP;
+    clip.play().catch(() => {});
+    $('mode').textContent = '正在播：透明影片（WebM VP9 alpha）';
+  } else {
+    clip.pause();
+    $('mode').textContent = '正在播：CSS 替代動畫';
+  }
+  window.__probe = { alpha: a, opaque: o, supported, ms };
+}
+
+$('again').addEventListener('click', () => run(false));
+$('force').addEventListener('click', () => run(true));
+run(false);
+</script>
+</body>
+</html>
