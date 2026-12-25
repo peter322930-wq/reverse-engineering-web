@@ -24,6 +24,8 @@
 | [捲動位置運算式](techniques/scroll-position-expressions/) | 捲動動畫／動畫系統 | apple.com/airpods-pro | 2026-12-23 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/scroll-position-expressions/demo.html) |
 | [透明影片支援偵測](techniques/alpha-video-probe/) | 媒體／功能偵測 | apple.com/airpods-pro | 2026-12-23 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/alpha-video-probe/demo.html) |
 | [座標雜湊裝飾格子](techniques/coord-hash-grid/) | CSS／程序化裝飾 | github.com/home | 2026-12-23 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/coord-hash-grid/demo.html) |
+| [Worker 算圖、傳點陣圖回主執行緒](techniques/worker-bitmap-bridge/) | 效能／Worker／WebGL | vercel.com | 2026-12-25 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/worker-bitmap-bridge/demo.html) |
+| [滑鼠塗抹流動貼圖](techniques/mouse-paint-flow/) | WebGL／互動特效 | lusion.co | 2026-12-25 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/mouse-paint-flow/demo.html) |
 
 ## 已拆網站
 
@@ -38,6 +40,8 @@
 | linear.app | 2 | [sites/linear.app.md](sites/linear.app.md) |
 | apple.com/airpods-pro | 2 | [sites/apple.com-airpods-pro.md](sites/apple.com-airpods-pro.md) |
 | github.com/home | 1 | [sites/github.com-home.md](sites/github.com-home.md) |
+| vercel.com | 1 | [sites/vercel.com.md](sites/vercel.com.md) |
+| lusion.co | 1 | [sites/lusion.co.md](sites/lusion.co.md) |
 
 ## 原則
 

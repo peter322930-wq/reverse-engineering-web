@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>滑鼠塗抹流動貼圖（mouse-paint-flow）</title>
+<style>
+  html,body{margin:0;height:100%;background:#0d0f14;color:#e8eaf0;font:14px/1.5 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh;touch-action:none}
+  #ui{position:fixed;left:12px;top:12px;width:270px;background:rgba(13,15,20,.8);border:1px solid #2a2f3c;border-radius:10px;padding:10px 12px}
+  #ui h1{font-size:15px;margin:0 0 6px}
+  #ui label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:4px 0}
+  #ui input[type=range]{width:120px}
+  #ui small{color:#9aa3b5}
+  #err{position:fixed;inset:0;display:none;place-items:center;font-size:18px}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="ui">
+  <h1>滑鼠塗抹流動貼圖</h1>
+  <label>推力 <input id="push" type="range" min="0" max="40" value="8"></label>
+  <label>速度保留 <input id="fade" type="range" min="900" max="998" value="985"></label>
+  <label>扭曲量 <input id="amt" type="range" min="0" max="120" value="60"></label>
+  <label>彩邊 <input id="fringe" type="range" min="0" max="100" value="45"></label>
+  <label><span><input id="dbg" type="checkbox"> 看塗抹貼圖本身</span></label>
+  <small id="stat">移動滑鼠（或手指）畫過畫面。3 秒沒動會自動示範。</small>
+</div>
+<div id="err">這個瀏覽器不支援 WebGL，示範跑不起來。</div>
+<script>
+'use strict';
+/* 原理（自己重寫，不含原站程式碼）：
+   1. 一張 1/4 解析度的「塗抹貼圖」：RG 存速度（0.5 = 靜止）、B 和 A 存兩種衰減速度不同的「濃度」。
+   2. 每一格：把上一格的貼圖順著速度往前推（往回取樣）、衰減一點、再沿著滑鼠這一格走過的線段補上新速度。
+   3. 推的方向不是讀自己，而是讀一張更小、模糊過的版本，流動才會圓滑不抖。
+   4. 最後畫面順著貼圖裡的速度連取 9 次樣，內容就像被手指抹開。 */
+const cv = document.getElementById('gl');
+const gl = cv.getContext('webgl', { antialias: false, alpha: false });
+const $ = id => document.getElementById(id);
+if (!gl) { $('err').style.display = 'grid'; throw new Error('no webgl'); }
+
+const VS = 'attribute vec2 p;varying vec2 vUv;void main(){vUv=p*.5+.5;gl_Position=vec4(p,0.,1.);}';
+
+const FS_PAINT = `precision highp float;
+#define ZERO .50196   // 128/255：8 位元貼圖裡真正存得下的「靜止」
+uniform sampler2D uPrev, uLow;
+uniform vec2 uTexel, uVel;
+uniform vec4 uFrom, uTo;      // xy = 貼圖像素座標, z = 筆刷半徑
+uniform float uPush, uStep;   // uStep = 這一格等於幾個 1/60 秒
+uniform vec3 uKeep;           // 速度、濃度 A、濃度 B 各自每格保留多少
+varying vec2 vUv;
+vec2 toSegment(vec2 p, vec2 a, vec2 b){
+  vec2 ap = p - a, ab = b - a;
+  float t = clamp(dot(ap, ab) / max(dot(ab, ab), 1e-5), 0., 1.);
+  return vec2(length(ap - ab * t), t);          // 距離、落在線段的哪裡
+}
+void main(){
+  vec2 seg = toSegment(gl_FragCoord.xy, uFrom.xy, uTo.xy);
+  float radius = mix(uFrom.z, uTo.z, seg.y);
+  float brush = radius > 0. ? 1. - smoothstep(0., radius, seg.x) : 0.;
+  // 讀模糊過的小圖決定「往哪邊推」，再回頭取上一格 = 顏料順著速度流動
+  vec2 flow = (texture2D(uLow, vUv).xy - ZERO) * uPush * uStep;
+  vec4 d = texture2D(uPrev, vUv - flow * uTexel);
+  d.xy -= ZERO;
+  d.xy -= sign(d.xy) * min(abs(d.xy), max(abs(d.xy) * (1. - pow(uKeep.x, uStep)), vec2(.002 * uStep)));
+  // 8 位元貼圖乘 0.98 會卡在某個小數字永遠不歸零，所以每格至少扣一小步
+  d.zw -= max(d.zw * (1. - pow(uKeep.yz, vec2(uStep))), vec2(.004 * uStep));
+  d.xy += uVel * brush;
+  d.zw += brush;
+  gl_FragColor = clamp(vec4(d.xy + ZERO, d.zw), 0., 1.);
+}`;
+
+const FS_LOW = `precision highp float;
+uniform sampler2D uSrc; uniform vec2 uTexel; varying vec2 vUv;
+void main(){
+  vec4 s = vec4(0.);
+  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) s += texture2D(uSrc, vUv + vec2(float(x), float(y)) * uTexel * 1.5);
+  gl_FragColor = s / 9.;
+}`;
+
+const FS_FINAL = `precision highp float;
+uniform sampler2D uScene, uPaint;
+uniform vec2 uTexel; uniform float uAmount, uFringe, uDebug;
+varying vec2 vUv;
+float rnd(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void main(){
+  vec4 p = texture2D(uPaint, vUv);
+  float w = (p.z + p.w) * .5;
+  vec2 v = (p.xy - .50196) * 2. * w;               // 速度乘上濃度：顏料淡掉的地方就不扭曲
+  if(uDebug > .5){ gl_FragColor = vec4(p.xy, p.z, 1.); return; }
+  vec2 stp = -v * uAmount * uTexel;
+  vec2 uv = vUv + stp * rnd(gl_FragCoord.xy);  // 起點抖一下，9 次取樣的斷層就看不出來
+  vec3 c = vec3(0.);
+  for(int i=0;i<9;i++){ c += texture2D(uScene, uv).rgb; uv += stp; }
+  c /= 9.;
+  float speed = max(abs(v.x), abs(v.y));
+  vec3 rainbow = .5 + .5 * cos(6.2832 * ((v.x + v.y) * 3. + vec3(0., .33, .67)));
+  c += rainbow * speed * uFringe * (1. - w * .6);
+  gl_FragColor = vec4(c, 1.);
+}`;
+
+function program(fs){
+  const pr = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(pr, s);
+  }
+  gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+  const u = {}, n = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(pr, i).name; u[name] = gl.getUniformLocation(pr, name); }
+  return { pr, u };
+}
+const P_PAINT = program(FS_PAINT), P_LOW = program(FS_LOW), P_FINAL = program(FS_FINAL);
+
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);  // 一個大三角形蓋滿畫面
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+function makeTex(w, h, data){
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  if (data) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  return t;
+}
+function makeTarget(w, h){
+  const tex = makeTex(w, h), fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.clearColor(128 / 255, 128 / 255, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);   // 0.5 = 沒有速度
+  return { tex, fb, w, h };
+}
+function freeTarget(t){ if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); } }
+function bind(unit, tex){ gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex); }
+function draw(target){
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
+  gl.viewport(0, 0, target ? target.w : cv.width, target ? target.h : cv.height);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// 被抹開的畫面：用 2D 畫布畫一張有字有色塊的圖當貼圖
+let sceneTex = null;
+function buildScene(w, h){
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#141a2e'); g.addColorStop(1, '#2a1238');
+  x.fillStyle = g; x.fillRect(0, 0, w, h);
+  const cols = 8, cell = w / cols, rows = Math.ceil(h / cell);
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    x.fillStyle = `hsl(${(i * 37 + j * 61) % 360} 70% ${38 + ((i + j) % 3) * 9}%)`;
+    x.beginPath(); x.roundRect(i * cell + cell * .12, j * cell + cell * .12, cell * .76, cell * .76, cell * .14); x.fill();
+  }
+  x.fillStyle = 'rgba(13,15,20,.55)'; x.fillRect(0, h * .36, w, h * .28);
+  x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.font = `700 ${Math.round(h * .13)}px system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif`;
+  x.fillText('把畫面抹開', w / 2, h / 2);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  if (sceneTex) gl.deleteTexture(sceneTex);
+  sceneTex = makeTex(0, 0, c);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+}
+
+let prev, cur, low, cssW = 1, cssH = 1;
+function resize(){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cssW = cv.clientWidth; cssH = cv.clientHeight;
+  cv.width = Math.max(4, Math.round(cssW * dpr)); cv.height = Math.max(4, Math.round(cssH * dpr));
+  [prev, cur, low].forEach(freeTarget);
+  const pw = Math.max(2, cv.width >> 2), ph = Math.max(2, cv.height >> 2);        // 塗抹貼圖只要 1/4 大
+  prev = makeTarget(pw, ph); cur = makeTarget(pw, ph);
+  low = makeTarget(Math.max(1, cv.width >> 3), Math.max(1, cv.height >> 3));       // 決定流向的小圖 1/8
+  buildScene(Math.min(cv.width, 1600), Math.round(Math.min(cv.width, 1600) * cv.height / cv.width));
+  drawFrom = null;
+}
+window.addEventListener('resize', resize);
+
+// 指標：只記位置，速度每一格自己算
+let mx = .5, my = .5, lastInput = -1e9, drawFrom = null;
+const vel = [0, 0];
+window.addEventListener('pointermove', e => { mx = e.clientX / cssW; my = e.clientY / cssH; lastInput = performance.now(); }, { passive: true });
+
+const RADIUS_MAX = 150, RADIUS_RANGE = 50;    // 每 1/60 秒移動 50 CSS px 以上就用最大筆刷 150px
+let last = performance.now(), pmx = mx, pmy = my;
+function frame(now){
+  const dt = Math.min((now - last) / 1000, .05); last = now;
+  if (now - lastInput > 3000) {                // 沒人動就自己畫 8 字
+    mx = .5 + .36 * Math.cos(now * .0026); my = .5 + .3 * Math.sin(now * .0052);
+  }
+  const step = Math.max(dt * 60, .05);         // 幀率補償：144Hz 螢幕和 60Hz 螢幕抹出來要一樣
+  const moved = Math.hypot((mx - pmx) * cssW, (my - pmy) * cssH) / step; pmx = mx; pmy = my;
+  const radius = Math.min(moved / RADIUS_RANGE, 1) * RADIUS_MAX / cssH * cur.h;    // 動越快筆刷越粗，不動就是 0
+  const to = [mx * cur.w, (1 - my) * cur.h, radius, 0];
+  const from = drawFrom || to; drawFrom = to;
+  const keepV = Math.pow(.8, step);                                                 // 速度也帶一點慣性
+  vel[0] = vel[0] * keepV + (to[0] - from[0]) / step * .0133;
+  vel[1] = vel[1] * keepV + (to[1] - from[1]) / step * .0133;
+
+  [prev, cur] = [cur, prev];
+  gl.useProgram(P_PAINT.pr);
+  bind(0, prev.tex); bind(1, low.tex);
+  gl.uniform1i(P_PAINT.u.uPrev, 0); gl.uniform1i(P_PAINT.u.uLow, 1);
+  gl.uniform2f(P_PAINT.u.uTexel, 1 / cur.w, 1 / cur.h);
+  gl.uniform2f(P_PAINT.u.uVel, vel[0], vel[1]);
+  gl.uniform4fv(P_PAINT.u.uFrom, from); gl.uniform4fv(P_PAINT.u.uTo, to);
+  gl.uniform1f(P_PAINT.u.uPush, +$('push').value); gl.uniform1f(P_PAINT.u.uStep, step);
+  gl.uniform3f(P_PAINT.u.uKeep, $('fade').value / 1000, .985, .5);
+  draw(cur);
+
+  gl.useProgram(P_LOW.pr);
+  bind(0, cur.tex); gl.uniform1i(P_LOW.u.uSrc, 0);
+  gl.uniform2f(P_LOW.u.uTexel, 1 / low.w, 1 / low.h);
+  draw(low);
+
+  gl.useProgram(P_FINAL.pr);
+  bind(0, sceneTex); bind(1, cur.tex);
+  gl.uniform1i(P_FINAL.u.uScene, 0); gl.uniform1i(P_FINAL.u.uPaint, 1);
+  gl.uniform2f(P_FINAL.u.uTexel, 1 / cur.w, 1 / cur.h);
+  gl.uniform1f(P_FINAL.u.uAmount, $('amt').value / 10);
+  gl.uniform1f(P_FINAL.u.uFringe, $('fringe').value / 100);
+  gl.uniform1f(P_FINAL.u.uDebug, $('dbg').checked ? 1 : 0);
+  draw(null);
+  requestAnimationFrame(frame);
+}
+resize();
+requestAnimationFrame(frame);
+window.__demo = { ok: true, size: () => [cur.w, cur.h, low.w, low.h] };
+</script>
+</body>
+</html>

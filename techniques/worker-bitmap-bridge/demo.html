@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Worker 算圖、傳點陣圖回主執行緒（worker-bitmap-bridge）</title>
+<style>
+  body{margin:0;background:#0b0c10;color:#e6e8ee;font:14px/1.6 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+  main{max-width:980px;margin:0 auto;padding:16px}
+  h1{font-size:18px;margin:4px 0 10px}
+  #stage{position:relative;height:min(56vh,460px);border-radius:14px;overflow:hidden;border:1px solid #262a36;
+         background:radial-gradient(120% 90% at 50% 60%,#1d2540,#0b0c10 70%)} /* 靜態備案：worker 不能用時就看到這個 */
+  #view{position:absolute;inset:0;width:100%;height:100%;display:block;opacity:0;transition:opacity 1.2s linear}
+  #note{position:absolute;left:12px;bottom:10px;color:#9aa3b5;font-size:12px}
+  .row{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:10px 0}
+  button{background:#1c2030;color:#e6e8ee;border:1px solid #333a4d;border-radius:8px;padding:6px 10px;font:inherit;cursor:pointer}
+  button:hover{background:#262c40}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:700px){.grid{grid-template-columns:1fr}}
+  pre{background:#11131a;border:1px solid #262a36;border-radius:10px;padding:10px;margin:0;height:168px;overflow:auto;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap}
+  .spacer{height:70vh;color:#6d7689;padding-top:30px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Worker 算圖、傳點陣圖回主執行緒</h1>
+  <div id="stage"><canvas id="view"></canvas><div id="note"></div></div>
+  <div class="row">
+    <button id="jam">主執行緒卡住 600ms</button>
+    <label><input id="heavy" type="checkbox"> worker 每格故意多算 25ms</label>
+    <label>速度 <input id="speed" type="range" min="0" max="300" value="100"></label>
+    <label><input id="pause" type="checkbox"> 手動暫停</label>
+    <button id="kill">關掉 worker</button>
+    <button id="boot">重新啟動</button>
+  </div>
+  <div class="grid">
+    <pre id="stat"></pre>
+    <pre id="log"></pre>
+  </div>
+  <div class="spacer">往下捲，讓上面的畫面離開視窗 → worker 會收到 paused 停止算圖；捲回來收到 active 繼續。<br>在三角形裡面點一下可以切換顏色（判斷「點在不在三角形裡」是主執行緒做的，worker 只收座標）。</div>
+</main>
+
+<!-- worker 的程式放在這裡，啟動時包成 Blob，所以整個示範還是單一檔案 -->
+<script id="worker-src" type="text/plain">
+'use strict';
+let canvas, gl, uni = {}, dims, tri, running = false, looping = false, disposed = false;
+let targetFps = 60, lastDraw = 0, waitingAck = false, first = true, drawn = 0, skipped = 0;
+let pointer = { x: -1e3, y: -1e3, inside: false }, colorful = false, t0 = 0, clock = 0, lastTick = 0;
+const settings = { speed: 1, heavy: false };
+const post = (m, transfer) => self.postMessage(m, transfer || []);
+const nextFrame = self.requestAnimationFrame ? cb => self.requestAnimationFrame(cb) : cb => setTimeout(() => cb(performance.now()), 16);
+
+const VS = 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
+const FS = `precision highp float;
+uniform vec2 uCss, uPtr, uA, uB, uC; uniform float uDpr, uT, uInside, uColor;
+float segDist(vec2 p, vec2 a, vec2 b){ vec2 ap=p-a, ab=b-a; return length(ap-ab*clamp(dot(ap,ab)/dot(ab,ab),0.,1.)); }
+float side(vec2 a, vec2 b, vec2 p){ return (b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x); }
+void main(){
+  vec2 p = vec2(gl_FragCoord.x, uCss.y*uDpr - gl_FragCoord.y) / uDpr;      // 換成 CSS 像素、左上角為原點
+  float dAB = segDist(p,uA,uB), dBC = segDist(p,uB,uC), dCA = segDist(p,uC,uA);
+  float d = min(dAB, min(dBC, dCA));
+  float s1 = side(uA,uB,p), s2 = side(uB,uC,p), s3 = side(uC,uA,p);
+  bool inside = (s1<=0. && s2<=0. && s3<=0.) || (s1>=0. && s2>=0. && s3>=0.);
+  float unit = uCss.y * .01;
+  vec3 mono = vec3(.92,.95,1.);
+  vec3 cAB = mix(mono, vec3(1.,.25,.3), uColor), cBC = mix(mono, vec3(.25,1.,.5), uColor), cCA = mix(mono, vec3(.3,.5,1.), uColor);
+  vec3 glow = cAB*exp(-dAB/(unit*7.)) + cBC*exp(-dBC/(unit*7.)) + cCA*exp(-dCA/(unit*7.));
+  float wave = .5 + .5*sin(d/unit*.9 - uT*2.2);
+  vec3 col = vec3(.03,.035,.05) + glow*(.22 + .2*wave) * (inside ? .35 : 1.);
+  col += (cAB+cBC+cCA)/3. * smoothstep(unit*.6, 0., d);                    // 邊線本體
+  float pd = length(p - uPtr);
+  col += mix(vec3(.5,.6,1.), vec3(1.,.9,.5), uInside) * exp(-pd/(unit*5.)) * .55;
+  gl_FragColor = vec4(col, 1.);
+}`;
+
+function triangle(w, h){             // 主執行緒和 worker 用同一條公式，兩邊才對得上
+  const th = h * .56, half = th / Math.sqrt(3), top = h * .2;
+  return { a: [w / 2, top], b: [w / 2 - half, top + th], c: [w / 2 + half, top + th] };
+}
+function applySize(){
+  canvas.width = dims.pixelWidth; canvas.height = dims.pixelHeight;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  tri = triangle(dims.cssWidth, dims.cssHeight);
+}
+function setup(m){
+  dims = m.dimensions; targetFps = m.targetFps || 60; colorful = !!m.colorful; Object.assign(settings, m.settings);
+  canvas = new OffscreenCanvas(dims.pixelWidth, dims.pixelHeight);
+  gl = canvas.getContext('webgl2', { antialias: false, alpha: false }) || canvas.getContext('webgl', { antialias: false, alpha: false });
+  if (!gl) return post({ type: 'unsupported', reason: 'worker 裡拿不到 WebGL' });
+  const pr = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(pr, s);
+  }
+  gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr); gl.useProgram(pr);
+  for (const n of ['uCss', 'uPtr', 'uA', 'uB', 'uC', 'uDpr', 'uT', 'uInside', 'uColor']) uni[n] = gl.getUniformLocation(pr, n);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  applySize();
+  post({ type: 'ready' });
+}
+function tick(now){
+  if (!running || disposed) { looping = false; return; }
+  nextFrame(tick);
+  clock += Math.min(now - lastTick, 100) / 1000 * settings.speed; lastTick = now;
+  if (now - lastDraw < 1000 / targetFps - 2) return;                      // 限制格數
+  if (waitingAck) { skipped++; return; }                                  // 主執行緒還沒畫完上一張就先不送，免得堆積
+  lastDraw = now;
+  const c0 = performance.now();
+  if (settings.heavy) { const end = c0 + 25; while (performance.now() < end); }
+  gl.uniform2f(uni.uCss, dims.cssWidth, dims.cssHeight); gl.uniform1f(uni.uDpr, dims.dpr);
+  gl.uniform2f(uni.uPtr, pointer.x, pointer.y); gl.uniform1f(uni.uInside, pointer.inside ? 1 : 0);
+  gl.uniform2fv(uni.uA, tri.a); gl.uniform2fv(uni.uB, tri.b); gl.uniform2fv(uni.uC, tri.c);
+  gl.uniform1f(uni.uT, clock); gl.uniform1f(uni.uColor, colorful ? 1 : 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  const bitmap = canvas.transferToImageBitmap();                          // 把這一格「拿走」變成點陣圖
+  waitingAck = true; drawn++;
+  if (first) { first = false; post({ type: 'firstFrame' }); }
+  post({ type: 'frame', bitmap, workMs: performance.now() - c0, drawn, skipped }, [bitmap]);  // 轉移，不複製
+}
+self.onmessage = e => {
+  const m = e.data;
+  try {
+    switch (m.type) {
+      case 'init': setup(m); break;
+      case 'resize': dims = m.dimensions; applySize(); break;
+      case 'pointer': pointer = m.pointer; break;
+      case 'click': colorful = !colorful; break;
+      case 'settings': Object.assign(settings, m.patch); break;
+      case 'ack': waitingAck = false; break;
+      case 'lifecycle':
+        running = m.lifecycle === 'active';
+        if (running && !looping) { looping = true; lastTick = performance.now(); nextFrame(tick); }
+        break;
+      case 'dispose':
+        running = false; disposed = true;
+        const lose = gl && gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+        post({ type: 'disposed' }); break;
+    }
+  } catch (err) { post({ type: 'error', stage: m.type, reason: String(err && err.message || err) }); }
+};
+</script>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const stage = $('stage'), view = $('view'), ctx = view.getContext('2d');
+const logLines = [];
+function log(s){ logLines.push(new Date().toLocaleTimeString('zh-TW', { hour12: false }) + '  ' + s); if (logLines.length > 60) logLines.shift(); $('log').textContent = logLines.join('\n'); $('log').scrollTop = 1e9; }
+
+function triangle(w, h){ const th = h * .56, half = th / Math.sqrt(3), top = h * .2; return { a: [w / 2, top], b: [w / 2 - half, top + th], c: [w / 2 + half, top + th] }; }
+const side = (a, b, p) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+function inTriangle(x, y, w, h){ const t = triangle(w, h), p = [x, y], s1 = side(t.a, t.b, p), s2 = side(t.b, t.c, p), s3 = side(t.c, t.a, p); return (s1 <= 0 && s2 <= 0 && s3 <= 0) || (s1 >= 0 && s2 >= 0 && s3 >= 0); }
+
+function measure(){
+  const r = stage.getBoundingClientRect(), narrow = matchMedia('(max-width: 1023.98px)').matches;
+  const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), narrow ? 1.5 : 2);   // 窄螢幕（多半是手機）把倍率壓低
+  const cssWidth = Math.max(1, Math.floor(r.width)), cssHeight = Math.max(1, Math.floor(r.height));
+  return { cssWidth, cssHeight, pixelWidth: Math.floor(cssWidth * dpr), pixelHeight: Math.floor(cssHeight * dpr), dpr };
+}
+function whyNot(){
+  if (typeof Worker === 'undefined') return '沒有 Worker';
+  if (typeof OffscreenCanvas === 'undefined') return '沒有 OffscreenCanvas';
+  if (!ctx) return '沒有 2D 畫布';
+  try { const c = new OffscreenCanvas(1, 1); if (!(c.getContext('webgl2') || c.getContext('webgl'))) return '沒有 WebGL'; } catch (e) { return '沒有 WebGL'; }
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches && !location.search.includes('motion=force')) return '系統設定了「減少動態效果」（網址加 ?motion=force 可強制播放）';
+  return null;
+}
+
+let worker = null, ready = false, queuedPatch = null, wantW = 1, wantH = 1, sentDims = null, resizeTimer = 0, disposeTimer = 0, abort = null;
+let onScreen = true, shown = 0, lastStats = null, drawMsAvg = 0;
+
+const send = (m) => { if (worker) worker.postMessage(m); };
+function sendSettings(patch){            // worker 還沒準備好就先合併存著，ready 之後一次送
+  if (ready) send({ type: 'settings', patch }); else queuedPatch = Object.assign(queuedPatch || {}, patch);
+}
+function phase(){ return onScreen && !document.hidden && !$('pause').checked ? 'active' : 'paused'; }
+let lastPhase = '';
+function syncPhase(){ const p = phase(); if (p !== lastPhase && worker) { lastPhase = p; send({ type: 'lifecycle', lifecycle: p }); log('→ lifecycle ' + p); } }
+function fallback(reason){ view.style.opacity = '0'; $('note').textContent = '改顯示靜態背景：' + reason; log('✗ ' + reason); }
+function hardStop(w){ clearTimeout(disposeTimer); w.terminate(); if (worker === w) { worker = null; ready = false; lastPhase = ''; } }
+
+function boot(){
+  if (worker) return;
+  const reason = whyNot(); if (reason) return fallback(reason);
+  $('note').textContent = ''; shown = 0;
+  const url = URL.createObjectURL(new Blob([$('worker-src').textContent], { type: 'text/javascript' }));
+  const w = worker = new Worker(url); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  abort = new AbortController(); const signal = abort.signal;
+  w.onmessage = e => {
+    const m = e.data; if (worker !== w) { if (m.bitmap) m.bitmap.close(); return; }
+    switch (m.type) {
+      case 'ready': ready = true; log('← ready'); if (queuedPatch) { send({ type: 'settings', patch: queuedPatch }); log('→ settings（補送排隊的）' + JSON.stringify(queuedPatch)); queuedPatch = null; } break;
+      case 'firstFrame': view.style.opacity = '1'; log('← firstFrame（開始淡入）'); break;
+      case 'frame': {
+        const t0 = performance.now(), b = m.bitmap;
+        try {
+          if (view.width !== wantW) view.width = wantW; if (view.height !== wantH) view.height = wantH;
+          const s = Math.max(wantW / b.width, wantH / b.height), dw = b.width * s, dh = b.height * s;   // 尺寸對不上就先放大蓋滿
+          ctx.globalCompositeOperation = 'copy';                                                          // 直接蓋掉，不混色
+          ctx.drawImage(b, (wantW - dw) / 2, (wantH - dh) / 2, dw, dh);
+        } finally { b.close(); }                                                                           // 用完馬上還記憶體
+        send({ type: 'ack' });
+        shown++; lastStats = m; drawMsAvg += (performance.now() - t0 - drawMsAvg) * .1;
+        break;
+      }
+      case 'unsupported': fallback(m.reason); hardStop(w); break;
+      case 'error': fallback(m.stage + '：' + m.reason); hardStop(w); break;
+      case 'disposed': log('← disposed（worker 自己收好了）'); hardStop(w); break;
+    }
+  };
+  w.onerror = e => { fallback(e.message || 'worker 掛了'); hardStop(w); };
+  sentDims = measure(); wantW = sentDims.pixelWidth; wantH = sentDims.pixelHeight;
+  send({ type: 'init', dimensions: sentDims, targetFps: matchMedia('(max-width: 1023.98px)').matches ? 30 : 60, colorful: false, settings: {} });
+  log('→ init ' + sentDims.pixelWidth + '×' + sentDims.pixelHeight);
+  sendSettings({ speed: $('speed').value / 100, heavy: $('heavy').checked });   // 這時 worker 還沒 ready，會排隊
+
+  const ro = new ResizeObserver(() => {
+    const d = measure(); wantW = d.pixelWidth; wantH = d.pixelHeight;           // 畫布大小馬上跟上（舊圖先拉大頂著）
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {                                             // worker 那邊等拖完 150ms 才真的重設
+      const n = measure(); if (sentDims && n.pixelWidth === sentDims.pixelWidth && n.pixelHeight === sentDims.pixelHeight) return;
+      sentDims = n; send({ type: 'resize', dimensions: n }); log('→ resize ' + n.pixelWidth + '×' + n.pixelHeight);
+    }, 150);
+  });
+  ro.observe(stage);
+  const io = new IntersectionObserver(es => { onScreen = es[0].isIntersecting; syncPhase(); }, { rootMargin: '100px' });
+  io.observe(stage);
+  let hot = false;
+  const leave = () => { if (hot) { hot = false; stage.style.cursor = ''; } send({ type: 'pointer', pointer: { x: -1e3, y: -1e3, inside: false } }); };
+  const locate = e => {
+    const r = stage.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (x < 0 || y < 0 || x > r.width || y > r.height) { leave(); return false; }
+    const inside = inTriangle(x, y, r.width, r.height);
+    if (inside !== hot) { hot = inside; stage.style.cursor = inside ? 'pointer' : ''; }
+    send({ type: 'pointer', pointer: { x, y, inside } }); return inside;
+  };
+  document.addEventListener('pointermove', locate, { signal, passive: true });
+  document.addEventListener('pointerup', e => { if (e.target.closest('button,input,label,a')) return; if (locate(e)) { send({ type: 'click' }); log('→ click（切換顏色）'); } }, { signal, passive: true });
+  window.addEventListener('blur', leave, { signal });
+  document.addEventListener('visibilitychange', syncPhase, { signal });
+  signal.addEventListener('abort', () => { ro.disconnect(); io.disconnect(); clearTimeout(resizeTimer); });
+  syncPhase();
+}
+function shutdown(){
+  const w = worker; if (!w) return;
+  abort.abort(); view.style.opacity = '0';
+  send({ type: 'dispose' }); log('→ dispose（給 250ms 自己收拾）');
+  disposeTimer = setTimeout(() => { if (worker === w) { log('✗ 250ms 沒回應，直接 terminate'); hardStop(w); } }, 250);
+}
+
+$('kill').onclick = shutdown;
+$('boot').onclick = boot;
+$('pause').onchange = syncPhase;
+$('speed').oninput = () => sendSettings({ speed: $('speed').value / 100 });
+$('heavy').onchange = () => sendSettings({ heavy: $('heavy').checked });
+$('jam').onclick = () => { const end = performance.now() + 600; while (performance.now() < end); log('主執行緒剛剛卡了 600ms'); };
+
+// 主執行緒自己的格數（用來看 worker 忙的時候主執行緒有沒有被拖慢）
+let mainFps = 0, mf = 0, mt = performance.now(), shownAt = 0, shownFps = 0;
+(function meter(now){
+  mf++;
+  if (now - mt >= 500) {
+    mainFps = mf * 1000 / (now - mt); shownFps = (shown - shownAt) * 1000 / (now - mt); mf = 0; mt = now; shownAt = shown;
+    const s = lastStats;
+    $('stat').textContent = [
+      '主執行緒自己的格數：' + mainFps.toFixed(0) + ' fps',
+      '畫面實際更新：' + shownFps.toFixed(0) + ' fps',
+      'worker 每格花：' + (s ? s.workMs.toFixed(1) : '-') + ' ms',
+      '主執行緒貼一張圖花：' + drawMsAvg.toFixed(2) + ' ms',
+      'worker 已算：' + (s ? s.drawn : 0) + ' 格，因為主執行緒沒空而略過：' + (s ? s.skipped : 0) + ' 格',
+      '狀態：' + (worker ? (ready ? lastPhase : '啟動中') : '沒有 worker（看到的是靜態背景）'),
+      '畫布：' + view.width + '×' + view.height,
+    ].join('\n');
+  }
+  requestAnimationFrame(meter);
+})(performance.now());
+
+boot();
+window.__demo = { get shown(){ return shown; }, get ready(){ return ready; }, get phase(){ return lastPhase; } };
+</script>
+</body>
+</html>
