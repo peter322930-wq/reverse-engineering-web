@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>冰裂場景轉場（ice-cut transition）</title>
+<style>
+  html,body{margin:0;height:100%;background:#111;color:#eee;font:14px/1.5 system-ui,sans-serif;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh;touch-action:none}
+  #ui{position:fixed;left:12px;top:12px;background:rgba(0,0,0,.6);padding:10px 12px;border-radius:8px;max-width:330px}
+  #ui label{display:block;margin:4px 0}
+  #ui input[type=range]{width:180px;vertical-align:middle}
+  #ui small{opacity:.7}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <b>冰裂場景轉場</b><br>
+  <small>滾輪／拖曳切換場景，或用下面的滑桿</small>
+  <label>進度 <input id="prog" type="range" min="0" max="1" step="0.001" value="0"> <span id="pv">0.00</span></label>
+  <label><input id="auto" type="checkbox" checked> 自動來回播放</label>
+  <label>色散去條紋：
+    <select id="noise">
+      <option value="2">R2 低差異雜訊（類藍雜訊）</option>
+      <option value="1">白雜訊</option>
+      <option value="0">不加（看得到條紋）</option>
+    </select></label>
+  <label>控制貼圖：
+    <select id="view">
+      <option value="0">正常畫面</option>
+      <option value="1">看控制貼圖 R=冰裂 G=科技位移 B=斜邊擾動</option>
+    </select></label>
+</div>
+<script>
+'use strict';
+const cv = document.getElementById('c');
+const gl = cv.getContext('webgl', {antialias:false});
+if (!gl) { document.body.innerHTML = '<p style="padding:20px">這個瀏覽器不支援 WebGL</p>'; throw new Error('no webgl'); }
+
+// ---------- 1. 用 JS 產生「多通道控制貼圖」（原站是預先烘好的 ktx2，這裡現場算） ----------
+// R：冰塊碎片（Worley 細胞，每塊碎片一個隨機值 → 同一塊會一起翻過去）
+// G：科技感橫條位移（每列一段隨機長度的條）
+// B：低頻雜訊，用來把轉場的斜邊弄得不直
+function makeControlTexture(N) {
+  const data = new Uint8Array(N * N * 4);
+  const CELLS = 9;                       // 每邊 9 格，可無縫重複
+  const pts = [];
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let j = 0; j < CELLS; j++) for (let i = 0; i < CELLS; i++)
+    pts.push({x:(i + rnd()) / CELLS, y:(j + rnd()) / CELLS, v:rnd()});
+  const rows = [];
+  for (let y = 0; y < N; y++) rows.push({start:rnd(), len:0.2 + rnd() * 0.6, val:rnd()});
+  // 低頻 value noise（4x4 網格，可重複）
+  const G = 4, grid = [];
+  for (let k = 0; k < G * G; k++) grid.push(rnd());
+  const vn = (u, v) => {
+    const x = u * G, y = v * G, x0 = Math.floor(x), y0 = Math.floor(y);
+    const fx = x - x0, fy = y - y0, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    const g = (a, b) => grid[((b % G + G) % G) * G + ((a % G + G) % G)];
+    const a = g(x0, y0) + (g(x0 + 1, y0) - g(x0, y0)) * sx;
+    const b = g(x0, y0 + 1) + (g(x0 + 1, y0 + 1) - g(x0, y0 + 1)) * sx;
+    return a + (b - a) * sy;
+  };
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const u = x / N, v = y / N;
+    let best = 1e9, val = 0;
+    for (const p of pts) for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
+      const dx = u - (p.x + ox), dy = v - (p.y + oy), d = dx * dx + dy * dy;
+      if (d < best) { best = d; val = p.v; }
+    }
+    const r = rows[y >> 3];                              // 每 8px 一列條
+    const t = ((u - r.start) % 1 + 1) % 1;
+    const tech = t < r.len ? r.val : 0.5;
+    const o = (y * N + x) * 4;
+    data[o] = val * 255;
+    data[o + 1] = tech * 255;
+    data[o + 2] = vn(u, v) * 255;
+    data[o + 3] = 255;
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  // 碎片要邊界銳利 → NEAREST；N 是 2 的次方才能 REPEAT
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  return tex;
+}
+
+// ---------- 2. 工具：編 shader、全螢幕三角形、離屏畫面 ----------
+function program(fsSrc) {
+  const vs = `attribute vec2 p; varying vec2 vUv; void main(){ vUv = p*0.5+0.5; gl_Position = vec4(p,0.,1.); }`;
+  const mk = (type, src) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const pr = gl.createProgram();
+  gl.attachShader(pr, mk(gl.VERTEX_SHADER, vs));
+  gl.attachShader(pr, mk(gl.FRAGMENT_SHADER, 'precision highp float;\n' + fsSrc));
+  gl.linkProgram(pr);
+  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+  const u = {};
+  const n = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(pr, i); u[a.name] = gl.getUniformLocation(pr, a.name); }
+  return {pr, u};
+}
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+function draw(p) {
+  gl.useProgram(p.pr);
+  const loc = gl.getAttribLocation(p.pr, 'p');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+function makeTarget() {
+  const tex = gl.createTexture(), fb = gl.createFramebuffer();
+  const t = {tex, fb, w:0, h:0};
+  t.resize = (w, h) => {
+    if (t.w === w && t.h === h) return;
+    t.w = w; t.h = h;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  };
+  return t;
+}
+
+// ---------- 3. 兩個「場景」：用 shader 畫，代表原站的兩段 3D 畫面 ----------
+const sceneA = program(`
+varying vec2 vUv; uniform float uTime; uniform vec2 uRes;
+float h(float x){ return 0.35 + 0.12*sin(x*6.0+1.3) + 0.06*sin(x*17.0) + 0.03*sin(x*41.0+uTime*0.2); }
+void main(){
+  vec2 uv = vUv;
+  vec3 sky = mix(vec3(0.62,0.66,0.74), vec3(0.30,0.34,0.45), uv.y);
+  vec3 col = sky;
+  float m = h(uv.x);
+  col = mix(col, vec3(0.86,0.89,0.95), smoothstep(m+0.004, m-0.004, uv.y));      // 雪山
+  float m2 = 0.22 + 0.05*sin(uv.x*9.0+2.0);
+  col = mix(col, vec3(0.72,0.76,0.84), smoothstep(m2+0.004, m2-0.004, uv.y));
+  // 冰屋圓頂
+  vec2 d = (uv - vec2(0.5,0.18)) * vec2(uRes.x/uRes.y, 1.0);
+  float dome = smoothstep(0.205, 0.2, length(d)) * step(0.18, uv.y);
+  col = mix(col, vec3(0.95,0.97,1.0) - 0.08*step(0.5, fract(d.y*30.0)), dome);
+  gl_FragColor = vec4(col,1.0);
+}`);
+const sceneB = program(`
+varying vec2 vUv; uniform float uTime; uniform vec2 uRes;
+void main(){
+  vec2 uv = (vUv - 0.5) * vec2(uRes.x/uRes.y, 1.0);
+  vec3 col = mix(vec3(0.05,0.07,0.12), vec3(0.10,0.16,0.28), vUv.y);
+  // 旋轉的冰立方網格
+  float a = uTime*0.3; mat2 r = mat2(cos(a),-sin(a),sin(a),cos(a));
+  vec2 g = r*uv*6.0;
+  vec2 cell = fract(g) - 0.5;
+  float box = smoothstep(0.32,0.30,max(abs(cell.x),abs(cell.y)));
+  float edge = smoothstep(0.30,0.28,max(abs(cell.x),abs(cell.y)));
+  col += vec3(0.25,0.55,0.9) * (box - edge) * 1.4;
+  col += vec3(0.08,0.12,0.2) * edge;
+  col += vec3(0.6,0.8,1.0) * 0.08 / (0.05 + length(uv));
+  gl_FragColor = vec4(col,1.0);
+}`);
+
+// ---------- 4. 合成：冰裂轉場（自己寫的版本） ----------
+const comp = program(`
+varying vec2 vUv;
+uniform sampler2D tA, tB, tCtrl;
+uniform float uProg, uAspect, uNoiseMode, uView;
+uniform vec2 uJitter;
+const float SLOPE = 0.25;   // 斜切的斜率
+const float WIDE  = 0.22;   // 冰裂帶寬
+
+float remap01(float x, float a, float b){ return clamp((x-a)/(b-a), 0.0, 1.0); }
+
+// 每像素一個 0~1 的抖動值：R2 序列（相鄰像素差很多 → 看起來像藍雜訊）
+float ditherR2(vec2 p){ return fract(0.5 + dot(p, vec2(0.7548776662, 0.5698402910))); }
+float ditherWhite(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
+
+// 色散：沿著從中心往外的方向取 5 次樣，每次偏一點、各自帶不同顏色權重
+// start 是抖動值：讓每個像素的取樣位置錯開，條紋就變成看不太出來的細顆粒
+vec3 spectral(sampler2D t, vec2 uv, float amount, float start){
+  vec3 sum = vec3(0.0), wsum = vec3(0.0);
+  vec2 dir = uv - 0.5;
+  for (int i = 0; i < 5; i++){
+    float k = (float(i) + start) / 5.0;               // 0..1
+    vec3 w = clamp(vec3(1.0 - 2.0*k, 1.0 - abs(2.0*k - 1.0), 2.0*k - 1.0), 0.0, 1.0) + 0.05;
+    sum  += w * texture2D(t, uv + dir * dot(dir,dir) * amount * k).rgb;
+    wsum += w;
+  }
+  return sum / wsum;
+}
+
+void main(){
+  vec2 uvT = vUv - 0.5; uvT.x *= uAspect; uvT += 0.5;     // 控制貼圖不要被拉長
+  vec3 ctrl = texture2D(tCtrl, uvT * 1.3).rgb;
+  if (uView > 0.5){ gl_FragColor = vec4(ctrl,1.0); return; }
+
+  // 斜邊座標：y 加上一點 x（斜切），再用 B 通道把邊弄彎
+  float diag = vUv.y + (vUv.x - 0.5) * SLOPE + (ctrl.b - 0.5) * 0.35;
+  float front = mix(-SLOPE - 0.4, 1.0 + SLOPE + 0.4, uProg);   // 轉場前緣，從下往上掃
+
+  // local：這個像素被前緣掃過多少（0=還沒、1=早就過了）
+  float local = remap01(front - diag, -WIDE, WIDE);
+  // 冰裂：碎片值 < local 就翻成新場景 → 一整塊一整塊翻
+  float cut = step(ctrl.r, local);
+  // 前緣附近才有色散和位移（鐘形）
+  float bell = 1.0 - abs(local * 2.0 - 1.0);
+  float techOff = (ctrl.g - 0.5) * 0.06 * bell;
+
+  float n = uNoiseMode > 1.5 ? ditherR2(gl_FragCoord.xy + uJitter)
+          : uNoiseMode > 0.5 ? ditherWhite(gl_FragCoord.xy + uJitter) : 0.0;
+
+  float ab = 1.5 * bell;
+  vec3 col;
+  if (cut < 0.5){
+    col = spectral(tA, vUv - vec2(techOff, 0.35 * uProg * uProg * uProg), ab, n);
+  } else {
+    float q = 1.0 - uProg;
+    col = spectral(tB, vUv + vec2(techOff, 0.35 * q * q * q), ab, n);
+  }
+  // 碎片邊緣加一點冰的亮光
+  col += vec3(0.55,0.75,1.0) * smoothstep(0.03, 0.0, abs(ctrl.r - local)) * bell * 0.6;
+  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`);
+
+const ctrlTex = makeControlTexture(256);
+const rtA = makeTarget(), rtB = makeTarget();
+
+// ---------- 5. 進度控制：滾輪/拖曳設目標，實際值用「跟幀率無關的 lerp」追上去 ----------
+let target = 0, prog = 0, dragging = false, lastY = 0, autoT = 0;
+const $ = id => document.getElementById(id);
+addEventListener('wheel', e => { $('auto').checked = false; target = Math.min(1, Math.max(0, target + e.deltaY * 0.0012)); }, {passive:true});
+cv.addEventListener('pointerdown', e => { dragging = true; lastY = e.clientY; $('auto').checked = false; });
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => { if (!dragging) return; target = Math.min(1, Math.max(0, target - (e.clientY - lastY) / innerHeight)); lastY = e.clientY; });
+$('prog').addEventListener('input', e => { $('auto').checked = false; target = +e.target.value; });
+// 每秒追上剩下距離的固定比例 → 60Hz 跟 144Hz 看起來一樣快
+const lerpDt = (a, b, perSec60, dt) => a + (b - a) * (1 - Math.pow(1 - perSec60, dt * 60));
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if ($('auto').checked) { autoT += dt; target = 0.5 - 0.5 * Math.cos(autoT * 0.9); }
+  prog = lerpDt(prog, target, 0.08, dt);
+  $('prog').value = prog; $('pv').textContent = prog.toFixed(2);
+
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = Math.floor(cv.clientWidth * dpr), h = Math.floor(cv.clientHeight * dpr);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  rtA.resize(w, h); rtB.resize(w, h);
+  const t = now / 1000;
+
+  // 只畫看得到的場景（原站也有這種省貼圖讀取的判斷）
+  for (const [rt, sc, need] of [[rtA, sceneA, prog < 0.999], [rtB, sceneB, prog > 0.001]]) {
+    if (!need) continue;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fb); gl.viewport(0, 0, w, h);
+    gl.useProgram(sc.pr); gl.uniform1f(sc.u.uTime, t); gl.uniform2f(sc.u.uRes, w, h);
+    draw(sc);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
+  gl.useProgram(comp.pr);
+  [[rtA.tex, 'tA'], [rtB.tex, 'tB'], [ctrlTex, 'tCtrl']].forEach(([tx, name], i) => {
+    gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tx); gl.uniform1i(comp.u[name], i);
+  });
+  gl.uniform1f(comp.u.uProg, prog);
+  gl.uniform1f(comp.u.uAspect, w / h);
+  gl.uniform1f(comp.u.uNoiseMode, +$('noise').value);
+  gl.uniform1f(comp.u.uView, +$('view').value);
+  gl.uniform2f(comp.u.uJitter, Math.random() * 64, Math.random() * 64);  // 每幀換偏移 → 顆粒不會固定在畫面上
+  draw(comp);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

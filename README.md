@@ -26,6 +26,8 @@
 | [座標雜湊裝飾格子](techniques/coord-hash-grid/) | CSS／程序化裝飾 | github.com/home | 2026-12-23 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/coord-hash-grid/demo.html) |
 | [Worker 算圖、傳點陣圖回主執行緒](techniques/worker-bitmap-bridge/) | 效能／Worker／WebGL | vercel.com | 2026-12-25 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/worker-bitmap-bridge/demo.html) |
 | [滑鼠塗抹流動貼圖](techniques/mouse-paint-flow/) | WebGL／互動特效 | lusion.co | 2026-12-25 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/mouse-paint-flow/demo.html) |
+| [冰裂場景轉場](techniques/ice-cut-transition/) | WebGL／轉場特效 | igloo.inc | 2026-12-26 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/ice-cut-transition/demo.html) |
+| [顯示卡分級→自動畫質](techniques/gpu-tier-quality/) | 效能／裝置偵測 | activetheory.net | 2026-12-26 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/gpu-tier-quality/demo.html) |
 
 ## 已拆網站
 
@@ -42,6 +44,8 @@
 | github.com/home | 1 | [sites/github.com-home.md](sites/github.com-home.md) |
 | vercel.com | 1 | [sites/vercel.com.md](sites/vercel.com.md) |
 | lusion.co | 1 | [sites/lusion.co.md](sites/lusion.co.md) |
+| igloo.inc | 1 | [sites/igloo.inc.md](sites/igloo.inc.md) |
+| activetheory.net | 1 | [sites/activetheory.net.md](sites/activetheory.net.md) |
 
 ## 原則
 
