@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>版本號＋隨機數的多人合併</title>
+<style>
+  :root { color-scheme: dark; --bg:#14161c; --panel:#1d2029; --line:#2d3240; --fg:#e7e9ee; --dim:#8b92a5; --acc:#7aa2ff; --ok:#5fd39a; --bad:#ff7a7a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.6 system-ui, "Noto Sans TC", sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width: 1040px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.lead { color: var(--dim); margin: 0 0 14px; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom: 12px; }
+  button { background:var(--acc); color:#0b1020; border:0; border-radius:7px; padding:7px 12px; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); }
+  button.off { background: var(--bad); }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  h2 { font-size: 15px; margin: 0 0 8px; display:flex; justify-content:space-between; }
+  .board { position:relative; height: 300px; background:#fbfaf6; border-radius:8px; overflow:hidden; touch-action:none; }
+  .el { position:absolute; width:74px; height:58px; border-radius:8px; border:3px solid #1e1e1e; display:flex; align-items:center; justify-content:center; flex-direction:column; color:#1e1e1e; font: 600 13px/1.2 system-ui; cursor:grab; user-select:none; }
+  .el small { font: 11px ui-monospace, Consolas, monospace; opacity:.75; }
+  .el.dragging { cursor:grabbing; box-shadow: 0 0 0 3px var(--acc); }
+  .el.flash { animation: flash .5s; }
+  @keyframes flash { from { box-shadow: 0 0 0 6px #ffb84d; } to { box-shadow: 0 0 0 0 transparent; } }
+  .log { font: 12px/1.5 ui-monospace, Consolas, monospace; background:#0f1116; border:1px solid var(--line); border-radius:6px; padding:8px; height: 130px; overflow:auto; margin-top: 8px; color:#bfc6d6; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  .note { color: var(--dim); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>版本號＋隨機數的多人合併</h1>
+  <p class="lead">兩個「玩家」各有一份畫面。每個物件帶 <code>version</code>（改一次加 1）和 <code>versionNonce</code>（每次改都重抽的隨機數）。收到對方的資料時，每個物件獨立比：版本大的贏；版本一樣就看隨機數，小的贏。兩邊用同一條規則，所以不管訊息先後，最後一定長得一樣。拖曳方塊移動、點一下換顏色、雙擊刪除。</p>
+  <div class="bar">
+    <button id="net">網路：連線中（延遲 700ms）</button>
+    <button class="ghost" id="conflict">製造衝突：兩邊離線同時改方塊 1</button>
+    <button class="ghost" id="naive">對照組：改成「後到的蓋掉」</button>
+    <span id="verdict"></span>
+  </div>
+  <div class="grid">
+    <section><h2><span>玩家 A</span><span class="note" id="cntA"></span></h2><div class="board" id="boardA"></div><div class="log" id="logA"></div></section>
+    <section><h2><span>玩家 B</span><span class="note" id="cntB"></span></h2><div class="board" id="boardB"></div><div class="log" id="logB"></div></section>
+  </div>
+  <p class="note">提示：先按「網路」斷線，兩邊各自亂改同一個方塊，再連回去，看兩邊會不會收斂成一樣。打開「對照組」後再做一次，兩邊就可能各自留著不同的結果。</p>
+</main>
+<script>
+const COLORS = ['#ffd8a8', '#b2f2bb', '#a5d8ff', '#eebefa', '#ffc9c9', '#fff3bf'];
+const rnd = () => Math.floor(Math.random() * 2 ** 31);
+let online = true, naive = false;
+const LATENCY = 700;
+
+// 合併規則（核心就這幾行）：本地這個要不要留著？
+function keepLocal(client, local, remote) {
+  if (!local) return false;
+  if (client.editingId === local.id) return true;            // 我正在拖它，別被別人的舊資料拉走
+  if (naive) return false;                                   // 對照組：誰後到誰贏
+  if (local.version > remote.version) return true;
+  return local.version === remote.version && local.versionNonce <= remote.versionNonce;
+}
+function reconcile(client, remoteList) {
+  const byId = new Map(client.els.map(e => [e.id, e]));
+  const seen = new Set(), out = [];
+  for (const r of remoteList) {
+    const l = byId.get(r.id);
+    if (keepLocal(client, l, r)) out.push(l); else { out.push({ ...r }); if (!l || l.version !== r.version || l.versionNonce !== r.versionNonce) client.changed.add(r.id); }
+    seen.add(r.id);
+  }
+  for (const l of client.els) if (!seen.has(l.id)) out.push(l);  // 對方還不知道的新物件留著
+  client.els = out;
+}
+
+function makeClient(name) {
+  return { name, els: [], editingId: null, changed: new Set(), board: document.getElementById('board' + name), log: document.getElementById('log' + name), cnt: document.getElementById('cnt' + name), outbox: [] };
+}
+const A = makeClient('A'), B = makeClient('B');
+const peers = { A: B, B: A };
+// 初始場景：兩邊一樣
+const init = [0, 1, 2, 3].map(i => ({ id: 'box' + (i + 1), label: '方塊 ' + (i + 1), x: 30 + i * 110, y: 40 + (i % 2) * 120, color: COLORS[i], isDeleted: false, version: 1, versionNonce: rnd() }));
+A.els = init.map(e => ({ ...e })); B.els = init.map(e => ({ ...e }));
+
+function log(c, msg, cls = '') { const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = new Date().toLocaleTimeString('zh-TW', { hour12: false }) + ' ' + msg; c.log.prepend(d); }
+
+// 本地改動：版本 +1、重抽隨機數，然後廣播整份（原站是送有改的那幾個）
+function bump(c, el, patch, what) {
+  Object.assign(el, patch, { version: el.version + 1, versionNonce: rnd() });
+  log(c, `改 ${el.label}：${what} → v${el.version} n${String(el.versionNonce).slice(0, 4)}`);
+  broadcast(c);
+  render(c);
+}
+function broadcast(c) {
+  const snapshot = c.els.map(e => ({ ...e }));
+  if (!online) { c.outbox = snapshot; return; }   // 斷線時只記得最後一份，連回再送
+  send(c, snapshot);
+}
+function send(from, snapshot) {
+  const to = peers[from.name];
+  setTimeout(() => {
+    reconcile(to, snapshot);
+    log(to, `收到 ${from.name} 的更新（${snapshot.length} 個物件）`);
+    render(to); check();
+  }, LATENCY * (0.6 + Math.random() * 0.8));   // 延遲有抖動 → 訊息順序會亂
+}
+
+function render(c) {
+  const live = c.els.filter(e => !e.isDeleted);
+  c.cnt.textContent = `${live.length} 個物件`;
+  const keep = new Set();
+  for (const e of live) {
+    keep.add(e.id);
+    let d = c.board.querySelector(`[data-id="${e.id}"]`);
+    if (!d) {
+      d = document.createElement('div'); d.className = 'el'; d.dataset.id = e.id; c.board.append(d);
+      attach(c, d);
+    }
+    d.style.left = e.x + 'px'; d.style.top = e.y + 'px'; d.style.background = e.color;
+    d.innerHTML = `${e.label}<small>v${e.version} n${String(e.versionNonce).slice(0, 4)}</small>`;
+    if (c.changed.has(e.id)) { d.classList.remove('flash'); void d.offsetWidth; d.classList.add('flash'); }
+  }
+  c.changed.clear();
+  for (const d of [...c.board.children]) if (!keep.has(d.dataset.id)) d.remove();
+}
+function attach(c, d) {
+  let start = null, moved = false;
+  d.addEventListener('pointerdown', ev => {
+    const el = c.els.find(e => e.id === d.dataset.id); if (!el) return;
+    d.setPointerCapture(ev.pointerId);
+    start = { px: ev.clientX, py: ev.clientY, x: el.x, y: el.y }; moved = false;
+    c.editingId = el.id; d.classList.add('dragging');
+  });
+  d.addEventListener('pointermove', ev => {
+    if (!start) return;
+    const el = c.els.find(e => e.id === d.dataset.id);
+    const dx = ev.clientX - start.px, dy = ev.clientY - start.py;
+    if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+    el.x = Math.max(0, Math.min(c.board.clientWidth - 74, start.x + dx));
+    el.y = Math.max(0, Math.min(c.board.clientHeight - 58, start.y + dy));
+    d.style.left = el.x + 'px'; d.style.top = el.y + 'px';
+  });
+  d.addEventListener('pointerup', () => {
+    if (!start) return;
+    const el = c.els.find(e => e.id === d.dataset.id);
+    start = null; c.editingId = null; d.classList.remove('dragging');
+    if (moved) bump(c, el, {}, `移到 (${Math.round(el.x)},${Math.round(el.y)})`);
+    else bump(c, el, { color: COLORS[(COLORS.indexOf(el.color) + 1) % COLORS.length] }, '換顏色');
+  });
+  d.addEventListener('dblclick', () => {
+    const el = c.els.find(e => e.id === d.dataset.id);
+    bump(c, el, { isDeleted: true }, '刪除（留墓碑）');   // 刪除也是一次改版，不是真的拿掉，不然對方會把它「補回來」
+  });
+}
+
+// 兩邊是否一致
+function sig(c) { return JSON.stringify([...c.els].sort((a, b) => a.id < b.id ? -1 : 1).map(e => [e.id, e.x | 0, e.y | 0, e.color, e.isDeleted, e.version, e.versionNonce])); }
+let checkTimer = 0;
+function check() {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(() => {
+    const v = document.getElementById('verdict');
+    if (!online) { v.innerHTML = '<span class="note">離線中：兩邊各改各的</span>'; return; }
+    v.innerHTML = sig(A) === sig(B) ? '<span class="ok">✔ 兩邊一致</span>' : '<span class="bad">✘ 兩邊不一樣</span>';
+  }, LATENCY * 1.6);
+}
+
+document.getElementById('net').onclick = ev => {
+  online = !online;
+  ev.target.textContent = online ? `網路：連線中（延遲 ${LATENCY}ms）` : '網路：斷線（點一下連回）';
+  ev.target.classList.toggle('off', !online);
+  if (online) {
+    for (const c of [A, B]) { send(c, c.els.map(e => ({ ...e }))); c.outbox = []; log(c, '連回網路，送出離線期間的改動'); }
+  }
+  check();
+};
+document.getElementById('conflict').onclick = () => {
+  if (online) document.getElementById('net').click();
+  const a = A.els.find(e => e.id === 'box1'), b = B.els.find(e => e.id === 'box1');
+  if (a.isDeleted || b.isDeleted) return;
+  bump(A, a, { color: '#ffc9c9', x: 30, y: 200 }, '紅色、移到左下');
+  bump(B, b, { color: '#a5d8ff', x: 300, y: 20 }, '藍色、移到右上');
+  log(A, '→ 現在按「網路」連回去，看誰贏', 'ok'); log(B, '→ 現在按「網路」連回去，看誰贏', 'ok');
+};
+document.getElementById('naive').onclick = ev => {
+  naive = !naive;
+  ev.target.textContent = naive ? '對照組開著：後到的蓋掉（點一下關）' : '對照組：改成「後到的蓋掉」';
+  ev.target.classList.toggle('off', naive);
+};
+render(A); render(B); check();
+</script>
+</body>
+</html>

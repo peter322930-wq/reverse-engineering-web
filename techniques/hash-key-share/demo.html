@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>網址井號藏金鑰的加密分享</title>
+<style>
+  :root { color-scheme: dark; --bg:#14161c; --panel:#1d2029; --line:#2d3240; --fg:#e7e9ee; --dim:#8b92a5; --acc:#7aa2ff; --ok:#5fd39a; --bad:#ff7a7a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.6 system-ui, "Noto Sans TC", sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width: 980px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.lead { color: var(--dim); margin: 0 0 16px; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  canvas { width:100%; aspect-ratio: 16/10; background:#fbfaf6; border-radius:8px; touch-action:none; cursor:crosshair; display:block; }
+  button { background:var(--acc); color:#0b1020; border:0; border-radius:7px; padding:7px 12px; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; align-items:center; }
+  code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+  .url { word-break: break-all; background:#0f1116; border:1px solid var(--line); border-radius:6px; padding:8px; min-height: 38px; }
+  .url .hash { color: var(--ok); }
+  .server { word-break: break-all; background:#0f1116; border:1px dashed var(--bad); border-radius:6px; padding:8px; max-height: 120px; overflow:auto; color:#c9a; }
+  .note { color: var(--dim); font-size: 13px; }
+  .stat { color: var(--dim); font-size: 13px; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>網址井號藏金鑰的加密分享</h1>
+  <p class="lead">在左邊畫圖 → 按「產生分享連結」：資料先壓縮、再用瀏覽器內建的 AES-GCM 加密，只把亂碼存到「伺服器」，解密金鑰放在網址 <code>#</code> 後面。瀏覽器送請求時不會把 <code>#</code> 之後的字送出去，所以伺服器永遠拿不到金鑰。</p>
+  <div class="grid">
+    <section>
+      <h2>① 寄件人：畫一張圖</h2>
+      <canvas id="src" width="640" height="400"></canvas>
+      <div class="row">
+        <button id="share">產生分享連結</button>
+        <button class="ghost" id="clear">清空</button>
+        <span class="stat" id="srcStat"></span>
+      </div>
+    </section>
+    <section>
+      <h2>② 收件人：用連結打開</h2>
+      <canvas id="dst" width="640" height="400"></canvas>
+      <div class="row">
+        <button id="open">用下面的連結打開</button>
+        <button class="ghost" id="tamper">把金鑰改一個字再打開</button>
+        <span class="stat" id="dstStat"></span>
+      </div>
+    </section>
+  </div>
+  <section style="margin-top:14px">
+    <h2>分享連結（綠色＝只存在網址裡、不會送到伺服器的部分）</h2>
+    <div class="url mono" id="url">還沒產生</div>
+    <h2 style="margin-top:12px">伺服器實際收到、存起來的東西（只有亂碼）</h2>
+    <div class="server mono" id="server">（空）</div>
+    <p class="note">這個示範用 <code>localStorage</code> 假裝伺服器；真的上線時，把這段亂碼 POST 到後端存起來、拿回一個編號就好。後端不需要、也不應該知道金鑰。</p>
+  </section>
+</main>
+<script>
+// ---------- 小工具：base64url ----------
+const b64u = {
+  enc(bytes) {
+    let s = ''; for (const b of bytes) s += String.fromCharCode(b);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
+  dec(str) {
+    str = str.replace(/-/g, '+').replace(/_/g, '/');
+    while (str.length % 4) str += '=';
+    const s = atob(str), out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+};
+
+// ---------- 壓縮：瀏覽器內建 CompressionStream（原站用 pako） ----------
+async function pipeBytes(bytes, stream) {
+  const res = new Response(new Blob([bytes]).stream().pipeThrough(stream));
+  return new Uint8Array(await res.arrayBuffer());
+}
+const deflate = b => pipeBytes(b, new CompressionStream('deflate'));
+const inflate = b => pipeBytes(b, new DecompressionStream('deflate'));
+
+// ---------- 打包格式：[4 bytes 長度][區塊]... 這樣一個 buffer 可以裝好幾段 ----------
+function pack(...chunks) {
+  const total = chunks.reduce((n, c) => n + 4 + c.length, 0);
+  const out = new Uint8Array(total), dv = new DataView(out.buffer);
+  let o = 0;
+  for (const c of chunks) { dv.setUint32(o, c.length); o += 4; out.set(c, o); o += c.length; }
+  return out;
+}
+function unpack(buf) {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength), parts = [];
+  let o = 0;
+  while (o < buf.length) { const n = dv.getUint32(o); o += 4; parts.push(buf.subarray(o, o + n)); o += n; }
+  return parts;
+}
+
+// ---------- 加密：AES-GCM 128，金鑰匯出成 JWK 的 k 欄位（就是一段 base64url） ----------
+async function newKey() {
+  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, true, ['encrypt', 'decrypt']);
+  const jwk = await crypto.subtle.exportKey('jwk', key);
+  return jwk.k; // 22 個字左右，剛好塞進網址
+}
+function importKey(k, usage) {
+  return crypto.subtle.importKey('jwk', { kty: 'oct', k, alg: 'A128GCM', ext: true, key_ops: ['encrypt', 'decrypt'] },
+    { name: 'AES-GCM', length: 128 }, false, [usage]);
+}
+async function seal(obj, k) {
+  const header = new TextEncoder().encode(JSON.stringify({ v: 1, compression: 'deflate', encryption: 'AES-GCM' }));
+  const plain = await deflate(new TextEncoder().encode(JSON.stringify(obj)));
+  const iv = crypto.getRandomValues(new Uint8Array(12)); // 每次加密都要新的 iv
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await importKey(k, 'encrypt'), plain));
+  return pack(header, iv, cipher); // 標頭是明文：以後改格式時，舊連結還認得出來
+}
+async function unseal(buf, k) {
+  const [header, iv, cipher] = unpack(buf);
+  const meta = JSON.parse(new TextDecoder().decode(header));
+  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, await importKey(k, 'decrypt'), cipher));
+  const raw = meta.compression ? await inflate(plain) : plain;
+  return JSON.parse(new TextDecoder().decode(raw));
+}
+
+// ---------- 假伺服器 ----------
+const fakeServer = {
+  put(bytes) { const id = b64u.enc(crypto.getRandomValues(new Uint8Array(6))); localStorage.setItem('hks:' + id, b64u.enc(bytes)); return id; },
+  get(id) { const s = localStorage.getItem('hks:' + id); return s ? b64u.dec(s) : null; }
+};
+
+// ---------- 畫布 ----------
+const src = document.getElementById('src'), dst = document.getElementById('dst');
+let strokes = [], cur = null;
+function draw(cv, list) {
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fbfaf6'; g.fillRect(0, 0, cv.width, cv.height);
+  g.lineCap = g.lineJoin = 'round'; g.lineWidth = 4;
+  for (const s of list) {
+    g.strokeStyle = s.c; g.beginPath();
+    s.p.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+    g.stroke();
+  }
+}
+function toCanvas(e) { const r = src.getBoundingClientRect(); return [Math.round((e.clientX - r.left) * src.width / r.width), Math.round((e.clientY - r.top) * src.height / r.height)]; }
+const colors = ['#1e1e1e', '#e03131', '#1971c2', '#2f9e44', '#f08c00'];
+src.addEventListener('pointerdown', e => { src.setPointerCapture(e.pointerId); cur = { c: colors[strokes.length % colors.length], p: [toCanvas(e)] }; strokes.push(cur); });
+src.addEventListener('pointermove', e => { if (!cur) return; cur.p.push(toCanvas(e)); draw(src, strokes); });
+src.addEventListener('pointerup', () => { cur = null; updateStat(); });
+function updateStat() { document.getElementById('srcStat').textContent = `${strokes.length} 筆、${strokes.reduce((n, s) => n + s.p.length, 0)} 個點`; }
+document.getElementById('clear').onclick = () => { strokes = []; draw(src, strokes); updateStat(); };
+
+// 預設先放一個笑臉，打開就有東西可以分享
+(function seed() {
+  const circle = (cx, cy, r, a0 = 0, a1 = Math.PI * 2) => { const p = []; for (let i = 0; i <= 40; i++) { const a = a0 + (a1 - a0) * i / 40; p.push([Math.round(cx + Math.cos(a) * r), Math.round(cy + Math.sin(a) * r)]); } return p; };
+  strokes = [{ c: '#1e1e1e', p: circle(320, 200, 140) }, { c: '#1971c2', p: circle(270, 160, 14) }, { c: '#1971c2', p: circle(370, 160, 14) }, { c: '#e03131', p: circle(320, 210, 80, 0.3, Math.PI - 0.3) }];
+  draw(src, strokes); draw(dst, []); updateStat();
+})();
+
+// ---------- 分享／打開 ----------
+let link = '';
+const page = location.href.split('#')[0];
+function showLink(u) {
+  const [a, h] = u.split('#');
+  document.getElementById('url').innerHTML = `${a.replace(/</g, '&lt;')}<span class="hash">#${h}</span>`;
+}
+document.getElementById('share').onclick = async () => {
+  const k = await newKey();
+  const blob = await seal({ strokes }, k);
+  const id = fakeServer.put(blob);
+  link = `${page}#share=${id},${k}`;
+  showLink(link);
+  const raw = new TextEncoder().encode(JSON.stringify({ strokes })).length;
+  document.getElementById('server').textContent = `編號 ${id}：${b64u.enc(blob)}`;
+  document.getElementById('srcStat').textContent = `原始 ${raw} bytes → 壓縮加密後 ${blob.length} bytes`;
+};
+const SHARE_RE = /^#share=([A-Za-z0-9_-]+),([A-Za-z0-9_-]+)$/;
+async function openLink(u) {
+  const st = document.getElementById('dstStat');
+  const m = new URL(u).hash.match(SHARE_RE);
+  if (!m) { st.innerHTML = '<span class="bad">連結格式不對</span>'; return; }
+  const buf = fakeServer.get(m[1]);
+  if (!buf) { st.innerHTML = '<span class="bad">伺服器找不到這個編號</span>'; return; }
+  try {
+    const data = await unseal(buf, m[2]);
+    draw(dst, data.strokes);
+    st.innerHTML = `<span class="ok">解密成功：${data.strokes.length} 筆</span>`;
+  } catch (err) {
+    draw(dst, []);
+    st.innerHTML = '<span class="bad">解密失敗（金鑰不對，GCM 驗證不過）</span>';
+  }
+}
+document.getElementById('open').onclick = () => link ? openLink(link) : (document.getElementById('dstStat').textContent = '先在左邊按「產生分享連結」');
+document.getElementById('tamper').onclick = () => {
+  if (!link) return;
+  const i = link.length - 3, ch = link[i] === 'A' ? 'B' : 'A';
+  const bad = link.slice(0, i) + ch + link.slice(i + 1);
+  showLink(bad); openLink(bad);
+};
+// 直接用帶 #share= 的網址打開這頁時，也會自動解（同一台電腦的 localStorage 才找得到）
+if (SHARE_RE.test(location.hash)) { link = location.href; showLink(link); openLink(link); }
+</script>
+</body>
+</html>

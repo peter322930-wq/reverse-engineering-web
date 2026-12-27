@@ -28,6 +28,9 @@
 | [滑鼠塗抹流動貼圖](techniques/mouse-paint-flow/) | WebGL／互動特效 | lusion.co | 2026-12-25 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/mouse-paint-flow/demo.html) |
 | [冰裂場景轉場](techniques/ice-cut-transition/) | WebGL／轉場特效 | igloo.inc | 2026-12-26 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/ice-cut-transition/demo.html) |
 | [顯示卡分級→自動畫質](techniques/gpu-tier-quality/) | 效能／裝置偵測 | activetheory.net | 2026-12-26 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/gpu-tier-quality/demo.html) |
+| [網址井號藏金鑰的加密分享](techniques/hash-key-share/) | 資安／分享連結 | excalidraw.com | 2026-12-27 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/hash-key-share/demo.html) |
+| [版本號＋隨機數的多人合併](techniques/version-nonce-merge/) | 多人連線／資料同步 | excalidraw.com | 2026-12-27 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/version-nonce-merge/demo.html) |
+| [DOM 無限畫布：視窗裁切＋縮放延後](techniques/dom-cull-debounced-zoom/) | 效能／無限畫布 | tldraw.com | 2026-12-27 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/dom-cull-debounced-zoom/demo.html) |
 
 ## 已拆網站
 
@@ -46,6 +49,8 @@
 | lusion.co | 1 | [sites/lusion.co.md](sites/lusion.co.md) |
 | igloo.inc | 1 | [sites/igloo.inc.md](sites/igloo.inc.md) |
 | activetheory.net | 1 | [sites/activetheory.net.md](sites/activetheory.net.md) |
+| excalidraw.com | 2 | [sites/excalidraw.com.md](sites/excalidraw.com.md) |
+| tldraw.com | 1 | [sites/tldraw.com.md](sites/tldraw.com.md) |
 
 ## 原則
 
