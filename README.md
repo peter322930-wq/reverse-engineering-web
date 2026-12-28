@@ -31,6 +31,9 @@
 | [網址井號藏金鑰的加密分享](techniques/hash-key-share/) | 資安／分享連結 | excalidraw.com | 2026-12-27 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/hash-key-share/demo.html) |
 | [版本號＋隨機數的多人合併](techniques/version-nonce-merge/) | 多人連線／資料同步 | excalidraw.com | 2026-12-27 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/version-nonce-merge/demo.html) |
 | [DOM 無限畫布：視窗裁切＋縮放延後](techniques/dom-cull-debounced-zoom/) | 效能／無限畫布 | tldraw.com | 2026-12-27 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/dom-cull-debounced-zoom/demo.html) |
+| [可暫停的自動輪播（記住剩餘時間＋圓環進度）](techniques/pausable-autoplay-ring/) | UI／計時器 | figma.com | 2026-12-28 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/pausable-autoplay-ring/demo.html) |
+| [捲動加速的橢圓環形輪播](techniques/scroll-boost-orbit/) | 動畫／互動 | framer.com | 2026-12-28 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/scroll-boost-orbit/demo.html) |
+| [負延遲相位波](techniques/negative-delay-wave/) | CSS 動畫／效能 | framer.com | 2026-12-28 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/negative-delay-wave/demo.html) |
 
 ## 已拆網站
 
@@ -51,6 +54,8 @@
 | activetheory.net | 1 | [sites/activetheory.net.md](sites/activetheory.net.md) |
 | excalidraw.com | 2 | [sites/excalidraw.com.md](sites/excalidraw.com.md) |
 | tldraw.com | 1 | [sites/tldraw.com.md](sites/tldraw.com.md) |
+| figma.com | 1 | [sites/figma.com.md](sites/figma.com.md) |
+| framer.com | 2 | [sites/framer.com.md](sites/framer.com.md) |
 
 ## 原則
 

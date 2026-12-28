@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>負延遲相位波：一個 @keyframes 做出整片點陣波浪</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, "Noto Sans TC", sans-serif; background: #0b0f17; color: #cfd6e4; }
+  header { text-align: center; padding: 18px 16px 4px; }
+  h1 { font-size: 18px; margin: 0 0 6px; color: #fff; }
+  p { font-size: 13px; color: #8a94a8; max-width: 680px; margin: 4px auto; line-height: 1.6; }
+  .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 22px; padding: 16px; }
+  .panel { background: #121826; border: 1px solid #222c40; border-radius: 14px; padding: 14px; text-align: center; width: 230px; }
+  .panel h2 { font-size: 14px; margin: 0 0 10px; color: #e8ecf5; }
+  .panel code { font-size: 11px; color: #7fb4ff; display: block; margin-top: 10px; white-space: pre; text-align: left; }
+  .grid { position: relative; margin: 0 auto; }
+  .dot { position: absolute; border-radius: 50%; background: var(--c, #0d99ff); opacity: .3;
+         animation: var(--name) var(--dur) linear infinite; animation-delay: var(--delay); }
+  /* 三種「一顆點的一生」：只寫一次，全部的點共用 */
+  @keyframes flow  { 0%,18% { opacity: 1 } 35% { opacity: .6 } 50%,100% { opacity: .3 } }
+  @keyframes spark { 0%,6% { opacity: 1; transform: scale(1.25) } 18% { opacity: .45; transform: none } 24%,100% { opacity: .3 } }
+  @keyframes ripple{ 0% { opacity: 1; transform: scale(1.3) } 30% { opacity: .5; transform: scale(1) } 60%,100% { opacity: .25 } }
+  .paused .dot { animation-play-state: paused; }
+  .bar { display: flex; gap: 12px; justify-content: center; align-items: center; font-size: 13px; flex-wrap: wrap; }
+  button { background: #1d2740; color: #dfe6f5; border: 1px solid #33415f; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .inline { display: inline-flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 14px; }
+  .tall { height: 90vh; display: grid; place-items: center; color: #4a5468; }
+  #stat { font: 12px ui-monospace, monospace; color: #8f8; }
+</style>
+</head>
+<body>
+<header>
+  <h1>負延遲相位波</h1>
+  <p>整片點陣只用一條 CSS 動畫，每顆點差在 <b>animation-delay 是負數</b>。負延遲＝「假裝這段動畫已經跑了多久」，所以一載入每顆點就站在自己的相位上，排起來就是波浪。每幀 0 行 JavaScript。</p>
+  <div class="bar">
+    <button id="pause">暫停全部</button>
+    <button id="reset">重建（看它一出現就是波浪、不用暖機）</button>
+    <span id="stat"></span>
+  </div>
+</header>
+
+<div class="row" id="row"></div>
+
+<div class="row">
+  <div class="panel" style="width:auto">
+    <h2>當作讀取中圖示（4×4，20px）</h2>
+    <div class="inline"><span id="tiny"></span> 大肥魚正在思考…</div>
+    <div class="inline"><span id="tiny2"></span> 存檔中…</div>
+  </div>
+</div>
+<div class="tall">↓ 下面還有一組；捲到看不見時，它的動畫會被 IntersectionObserver 暫停 ↓</div>
+<div class="row"><div class="panel" id="offscreen"><h2>畫面外自動暫停</h2></div></div>
+<div class="tall" style="height:40vh"></div>
+
+<script>
+// 三種相位公式：輸入第 r 列、第 c 行，回傳「已經跑了幾毫秒」（取負值當 delay）
+const N = 8;
+const VARIANTS = {
+  // 斜向波：同一條斜線（r - c 相同）的點相位相同，所以亮帶沿著對角線前進
+  diagonal: { name: 'flow', dur: 750, color: '#0d99ff',
+    phase: (r, c) => (((r - c) * 750 / N) % 750 + 750) % 750,
+    code: 'delay = -((r - c) × 週期 / N mod 週期)' },
+  // 雜湊閃爍：用整數雜湊打散，看起來隨機但每次重整都一樣（不用 Math.random）
+  sparkle: { name: 'spark', dur: 1200, color: '#c7f284',
+    phase: (r, c) => (Math.imul(r * 7 + c * 13 + r * c * 5, 0x9e3779b1) >>> 0) % (N * N) * 1200 / (N * N),
+    code: 'delay = -(hash(r, c) mod N² × 週期 / N²)' },
+  // 中心擴散：相位＝離中心的距離，亮圈從中間往外推
+  radial: { name: 'ripple', dur: 1400, color: '#ff8a5c',
+    phase: (r, c) => { const d = Math.hypot(r - (N - 1) / 2, c - (N - 1) / 2); return (1400 - d * 200 % 1400) % 1400; },
+    code: 'delay = -(週期 - 距離 × 200ms)' },
+};
+
+function buildGrid(host, v, n, size, gap) {
+  const g = document.createElement('div'); g.className = 'grid';
+  const span = size + (n - 1) * gap; g.style.width = g.style.height = span + 'px';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    const d = document.createElement('span'); d.className = 'dot';
+    Object.assign(d.style, { top: r * gap + 'px', left: c * gap + 'px', width: size + 'px', height: size + 'px' });
+    d.style.setProperty('--name', v.name);
+    d.style.setProperty('--dur', v.dur + 'ms');
+    d.style.setProperty('--c', v.color);
+    d.style.setProperty('--delay', -Math.round(v.phase(r, c)) + 'ms');   // ← 重點：負數
+    g.appendChild(d);
+  }
+  host.appendChild(g); return g;
+}
+
+const row = document.getElementById('row');
+function buildAll() {
+  row.innerHTML = '';
+  for (const [key, v] of Object.entries(VARIANTS)) {
+    const p = document.createElement('div'); p.className = 'panel';
+    p.innerHTML = `<h2>${{ diagonal: '斜向流動', sparkle: '雜湊閃爍', radial: '中心擴散' }[key]}</h2>`;
+    buildGrid(p, v, N, 14, 26);
+    const code = document.createElement('code'); code.textContent = v.code; p.appendChild(code);
+    row.appendChild(p);
+  }
+  queueMicrotask(() => document.getElementById('stat').textContent = `共 ${document.querySelectorAll('.dot').length} 顆點、1 個 rAF 都沒有`);
+}
+buildAll();
+// 小圖示：原站的用法（4×4 點陣當「AI 思考中」的指示）
+buildGrid(document.getElementById('tiny'), VARIANTS.diagonal, 4, 3, 5.6);
+buildGrid(document.getElementById('tiny2'), VARIANTS.sparkle, 4, 3, 5.6);
+
+let paused = false;
+document.getElementById('pause').onclick = (e) => {
+  paused = !paused; document.body.classList.toggle('paused', paused);
+  e.target.textContent = paused ? '繼續' : '暫停全部';
+};
+document.getElementById('reset').onclick = buildAll;
+
+// 畫面外暫停：只切 animation-play-state，不用改任何 delay
+const off = document.getElementById('offscreen');
+const og = buildGrid(off, VARIANTS.radial, N, 14, 26);
+const label = document.createElement('code'); off.appendChild(label);
+new IntersectionObserver(([e]) => {
+  og.querySelectorAll('.dot').forEach(d => d.style.animationPlayState = e.isIntersecting ? 'running' : 'paused');
+  label.textContent = e.isIntersecting ? '在畫面內：running' : '離開畫面：paused';
+  console.log('offscreen grid', e.isIntersecting ? 'running' : 'paused');
+}).observe(off);
+</script>
+</body>
+</html>

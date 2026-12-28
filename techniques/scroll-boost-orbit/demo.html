@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>捲動加速的橢圓環形輪播（拖曳慣性＋景深）</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, "Noto Sans TC", sans-serif; background: #0d0d12; color: #ddd; }
+  header { padding: 18px 16px 6px; text-align: center; }
+  h1 { font-size: 18px; margin: 0 0 6px; color: #fff; }
+  p { font-size: 13px; color: #999; margin: 4px auto; max-width: 640px; line-height: 1.6; }
+  .wheel { position: relative; height: 380px; overflow: hidden; cursor: grab; user-select: none; touch-action: none; perspective: 900px; }
+  .wheel.grab { cursor: grabbing; }
+  .item { position: absolute; left: 50%; top: 50%; width: 120px; height: 160px; margin: -80px 0 0 -60px; border-radius: 18px;
+          display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+          font-size: 40px; border: 1px solid #ffffff24; backface-visibility: hidden; will-change: transform, opacity; }
+  .item small { font-size: 12px; color: #fffc; }
+  .hud { font: 12px/1.6 ui-monospace, monospace; text-align: center; color: #8f8; min-height: 20px; }
+  .opts { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; font-size: 13px; margin: 8px; }
+  .filler { height: 140vh; display: grid; place-items: center; color: #555; font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>捲動加速的橢圓環形輪播</h1>
+  <p>卡片排在一個橢圓上慢慢轉。<b>上下捲動頁面</b>會讓它暫時轉快、再慢慢回到原速；<b>左右拖曳</b>可以甩它，放手後有慣性。轉到後面的卡會變小、變淡、轉向側面。</p>
+  <div class="opts">
+    <label><input type="checkbox" id="o3d" checked> 立體（縮放＋側轉）</label>
+    <label>景深淡出 <input type="range" id="ofade" min="0" max="1" step=".05" value=".4"></label>
+    <label>景深模糊 <input type="range" id="oblur" min="0" max="6" step=".5" value="1"></label>
+  </div>
+</header>
+<div class="wheel" id="wheel"></div>
+<div class="hud" id="hud"></div>
+<div class="filler">↓ 往下捲看看，輪子會被「捲動速度」推快 ↓</div>
+<div class="wheel" id="wheel2" style="height:300px"></div>
+<div class="filler" style="height:60vh">（第二個輪子離開畫面時會自己停下 requestAnimationFrame）</div>
+
+<script>
+const ICONS = [['🗡️','短劍'],['🛡️','盾'],['🧪','藥水'],['📜','卷軸'],['💎','寶石'],['🔥','火球'],['🏹','弓'],['🪄','法杖']];
+const COLORS = ['#5b3cc4','#2b7bb9','#1f8a5b','#b8742a','#a8324f','#c24a1c','#4a6b2a','#6a3ca8'];
+
+function makeWheel(el, opt) {
+  const o = Object.assign({ repeat: 2, speed: 14, scrollBoost: 12, wheelW: 0.84, wheelH: 0.44 }, opt);
+  const items = [];
+  for (let r = 0; r < o.repeat; r++) ICONS.forEach(([ic, name], i) => {
+    const d = document.createElement('div'); d.className = 'item';
+    d.innerHTML = `${ic}<small>${name}</small>`;
+    d.style.background = `linear-gradient(160deg, ${COLORS[i]}, #15151c)`;
+    el.appendChild(d); items.push(d);
+  });
+  const N = items.length;
+  let angle = 0;          // 整個輪子轉了幾度
+  let momentum = 0;       // 拖曳放手後每幀還要加的度數（慢慢衰減）
+  let boost = 0;          // 捲動給的額外速度（度／秒，慢慢衰減）
+  let visible = true, raf = 0, last = 0;
+  const drag = { on: false, id: -1, x: 0 };
+  const opts = () => ({ use3d: o3d.checked, fade: +ofade.value, blur: +oblur.value });
+
+  function paint() {
+    const { use3d, fade, blur } = opts();
+    const rx = el.clientWidth / 2 * o.wheelW, ry = el.clientHeight / 2 * o.wheelH;
+    for (let i = 0; i < N; i++) {
+      const a = ((i / N) * 360 + angle) * Math.PI / 180;
+      const depth = (Math.sin(a) + 1) / 2;                 // 0＝最後面、1＝最前面（畫面下方）
+      // 立體時：後面的卡位置往中心收一點，看起來像有透視
+      const kx = use3d ? 0.74 + depth * 0.26 : 1, ky = use3d ? 0.88 + depth * 0.12 : 1;
+      const x = Math.cos(a) * rx * kx, y = Math.sin(a) * ry * ky;
+      const scale = use3d ? 0.72 + depth * 0.28 : 1;
+      const rotY = use3d ? -Math.cos(a) * 52 : 0;           // 左右兩側的卡轉向側面
+      const s = items[i].style;
+      s.transform = `translate3d(${x}px,${y}px,0) scale(${scale}) rotateY(${rotY}deg)`;
+      s.opacity = 1 - fade * (1 - depth);
+      s.filter = blur ? `blur(${blur * (1 - depth)}px)` : 'none';
+      s.zIndex = Math.round(depth * 1000);                  // 前面的蓋住後面的
+      const sh = 12 + depth * 28; s.boxShadow = `0 ${sh}px ${sh * 1.6}px #0006`;
+    }
+  }
+  const busy = () => drag.on || visible || Math.abs(momentum) >= 0.002 || boost >= 0.01;
+  function frame(t) {
+    const dt = last ? Math.min(0.05, (t - last) / 1000) : 0; last = t;
+    if (!drag.on) {
+      if (visible) angle += (o.speed + boost) * dt;        // 原速＋捲動加成
+      angle += momentum;
+      momentum *= 0.96; boost *= visible ? 0.9 : 0.82;     // 摩擦：慣性與加成都慢慢消失
+      if (Math.abs(momentum) < 0.002) momentum = 0;
+      if (boost < 0.01) boost = 0;
+    }
+    paint();
+    if (busy()) raf = requestAnimationFrame(frame); else stop();
+  }
+  function start() { if (!raf) { last = 0; raf = requestAnimationFrame(frame); } }
+  function stop() { cancelAnimationFrame(raf); raf = 0; }
+
+  // 畫面外就不跑（原站 pauseOffscreen）
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; if (visible) start(); }, { threshold: 0.1 }).observe(el);
+
+  // 捲動：把這一幀捲了多少像素換算成速度加成，有上限
+  let lastY = scrollY;
+  addEventListener('scroll', () => {
+    const dy = Math.abs(scrollY - lastY); lastY = scrollY;
+    if (!visible || !dy) return;
+    boost = Math.min(boost + dy * o.scrollBoost * 0.08, Math.max(18, o.scrollBoost * 8));
+    start();
+  }, { passive: true });
+
+  // 拖曳：手指移多少就轉多少，同時記下速度當放手後的慣性
+  el.addEventListener('pointerdown', (e) => {
+    drag.on = true; drag.id = e.pointerId; drag.x = e.clientX; momentum = 0;
+    el.classList.add('grab'); el.setPointerCapture(e.pointerId); start();
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!drag.on || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x; drag.x = e.clientX;
+    angle += dx * 0.28; momentum = dx * 0.03;
+  });
+  const up = (e) => { if (e.pointerId !== drag.id) return; drag.on = false; el.classList.remove('grab'); start(); };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  [o3d, ofade, oblur].forEach(c => c.addEventListener('input', () => { paint(); start(); }));
+
+  paint(); start();
+  return { get running() { return !!raf; }, get boost() { return boost; } };
+}
+
+const w1 = makeWheel(document.getElementById('wheel'), { repeat: 2 });
+const w2 = makeWheel(document.getElementById('wheel2'), { repeat: 1, speed: 20 });
+const hud = document.getElementById('hud');
+setInterval(() => {
+  hud.textContent = `上輪：${w1.running ? '轉動中' : '停止'}，捲動加成 ${w1.boost.toFixed(1)} 度/秒｜下輪：${w2.running ? '轉動中' : '已停（不在畫面內）'}`;
+}, 150);
+</script>
+</body>
+</html>

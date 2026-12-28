@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>可暫停的自動輪播：記住剩餘時間＋圓環進度＋打字提示框</title>
+<style>
+  :root { --slide: min(46vw, 300px); }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, "Noto Sans TC", sans-serif; background: #f4f4f2; color: #111; overflow-x: hidden; }
+  h1 { font-size: 18px; text-align: center; margin: 18px 12px 4px; }
+  p.sub { text-align: center; font-size: 13px; color: #666; margin: 0 12px 10px; }
+  .stage { position: relative; z-index: 0; height: calc(var(--slide) * 4 / 3 + 40px); overflow: hidden; touch-action: pan-y; cursor: grab; user-select: none; }
+  .stage.drag { cursor: grabbing; }
+  .slide { position: absolute; left: 50%; top: 20px; width: var(--slide); margin-left: calc(var(--slide) / -2); aspect-ratio: 3/4; }
+  .card { width: 100%; height: 100%; border-radius: 14px; display: flex; align-items: flex-end; padding: 16px;
+          font: 700 20px/1.2 system-ui; color: #fff; box-shadow: 0 10px 30px #0002; transition: transform .2s ease-out; }
+  /* 提示框 */
+  .prompt { position: relative; width: min(560px, 92vw); margin: -110px auto 0; z-index: 5; padding: 4px; }
+  .prompt .glow { position: absolute; inset: 2px; border-radius: 18px; background: #e6e6e6; transition: all .3s; background-size: 300% 300%; }
+  .prompt:hover .glow { inset: 0; border-radius: 20px; background-image: linear-gradient(60deg, #0d99ff, #c7f284, #0d99ff, #c7f284); animation: flow 6s ease infinite; }
+  @keyframes flow { 0%,100% { background-position: 0% 50% } 50% { background-position: 100% 50% } }
+  .prompt .inner { position: relative; background: #fff; border-radius: 16px; padding: 16px 20px; }
+  .measure { position: absolute; left: 20px; right: 20px; top: 16px; visibility: hidden; pointer-events: none; }
+  .txt, .measure { font-size: clamp(20px, 4vw, 30px); line-height: 1.25; }
+  .txtbox { transition: min-height .3s ease; }
+  .caret { border-left: 2px solid currentColor; margin-left: 6px; animation: blink 1s infinite; }
+  @keyframes blink { 50% { border-left-color: transparent } }
+  .controls { display: flex; gap: 12px; justify-content: center; align-items: center; margin: 18px 0 6px; }
+  .btn { position: relative; width: 44px; height: 44px; border-radius: 50%; border: 0; background: transparent; cursor: pointer; font-size: 16px; display: grid; place-items: center; }
+  .btn svg { position: absolute; inset: 0; }
+  .nav { border: 1px solid #bbb; }
+  #ringFill { animation: ring var(--dur) linear forwards; }
+  @keyframes ring { from { stroke-dashoffset: var(--len) } to { stroke-dashoffset: 0 } }
+  .log { font: 12px/1.6 ui-monospace, monospace; text-align: center; color: #444; min-height: 40px; white-space: pre-line; }
+  @media (prefers-reduced-motion: reduce) { .card { transition: none } .caret, #ringFill { animation: none } }
+</style>
+</head>
+<body>
+<h1>可暫停的自動輪播（記住剩餘時間）</h1>
+<p class="sub">滑鼠移到提示框上、切到別的分頁、按住拖曳都會「暫停」；放開後從剩下的秒數繼續，不會重新計時。</p>
+
+<div class="stage" id="stage"></div>
+
+<div class="prompt" id="prompt">
+  <div class="glow"></div>
+  <div class="inner">
+    <div class="measure" id="measure"></div>
+    <div class="txtbox" id="txtbox"><span class="txt" id="txt"></span><span class="caret" id="caret">&#8203;</span></div>
+  </div>
+</div>
+
+<div class="controls">
+  <button class="btn nav" id="prev" aria-label="上一張">◀</button>
+  <button class="btn" id="play" aria-label="暫停">
+    <svg width="44" height="44" viewBox="0 0 44 44">
+      <circle cx="22" cy="22" r="21.5" fill="none" stroke="#111" stroke-width="1" opacity=".25"/>
+      <circle id="ringFill" cx="22" cy="22" r="21" fill="none" stroke="#111" stroke-width="2" transform="rotate(-90 22 22)"/>
+    </svg>
+    <span id="icon">❚❚</span>
+  </button>
+  <button class="btn nav" id="next" aria-label="下一張">▶</button>
+</div>
+<div class="log" id="log"></div>
+
+<script>
+// ---- 資料 ----
+const SLIDES = [
+  ['深淵第一層', '#3b2f63', '#7b5cff', '帶我走進深淵第一層'],
+  ['熔岩迴廊', '#6b1d12', '#ff7a3d', '把房間換成熔岩迴廊'],
+  ['冰晶祭壇', '#0f3a57', '#5fd0ff', '讓祭壇長出冰晶'],
+  ['星空商店', '#14143a', '#c27bff', '開一間只在夜裡營業的商店'],
+  ['菇菇森林', '#1f4a24', '#8ee36b', '讓地上長滿會發光的菇'],
+  ['機關房', '#3a3a3a', '#ffd84a', '加一個會轉的機關門'],
+];
+const N = SLIDES.length, DELAY = 6000;
+const stage = document.getElementById('stage');
+const nodes = SLIDES.map(([name, a, b]) => {
+  const s = document.createElement('div'); s.className = 'slide';
+  const c = document.createElement('div'); c.className = 'card'; c.textContent = name;
+  c.style.background = `linear-gradient(160deg, ${b}, ${a})`;
+  s.appendChild(c); stage.appendChild(s); return { s, c };
+});
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ---- 輪播位置：pos 是浮點數，target 是整數；每幀往 target 靠 ----
+let pos = 0, target = 0, dragging = false, dragX = 0, dragStartPos = 0;
+const slideW = () => nodes[0].s.getBoundingClientRect().width;
+// 環狀最短距離：例如 6 張時，第 5 張對第 0 張的距離是 -1，不是 5
+const wrap = (d) => { d = ((d % N) + N) % N; return d > N / 2 ? d - N : d; };
+function layout() {
+  const w = slideW();
+  nodes.forEach(({ s, c }, i) => {
+    const d = wrap(i - pos);               // 浮點的環狀距離
+    s.style.transform = `translate3d(${d * w}px,0,0)`;
+    s.style.zIndex = String(100 - Math.round(Math.abs(d) * 10));
+    // 原站：距離 0 → 1、距離 1 → 0.8、更遠 → 0.7，並往中間「擠」一點
+    const k = Math.round(Math.abs(d)), sign = Math.sign(d);
+    const scale = k === 0 ? 1 : k === 1 ? 0.8 : 0.7;
+    const pull = k === 0 ? 0 : k === 1 ? sign * (-0.1 * w + 16) : sign * (-0.3 * w + 16);
+    c.style.transform = `translateX(${pull}px) scale(${dragging ? 0.95 : scale})`;
+  });
+}
+function tick() {
+  if (!dragging) pos += wrap(target - pos) * (reduce ? 1 : 0.12);
+  if (Math.abs(wrap(target - pos)) < 0.001) pos = target;
+  layout(); requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// ---- 自動播放計時器：重點在「暫停時記下剩多少毫秒」 ----
+const ringFill = document.getElementById('ringFill');
+const LEN = 2 * Math.PI * 21;
+ringFill.style.setProperty('--len', LEN); ringFill.style.strokeDasharray = LEN;
+ringFill.style.setProperty('--dur', DELAY + 'ms');
+let playing = true;        // 使用者按的播放鍵
+const holds = new Set();   // 外部暫停原因：hover / hidden / drag（任一存在就暫停）
+let remaining = DELAY, startedAt = 0, timer = 0;
+
+function restartRing() {   // 換張時重播圓環：拿掉動畫 → 強制重排 → 裝回去
+  ringFill.style.animation = 'none'; void ringFill.getBBox(); ringFill.style.animation = '';
+}
+function running() { return playing && holds.size === 0; }
+function arm() {           // 依剩餘時間排下一次換張
+  clearTimeout(timer);
+  if (!running()) return;
+  startedAt = performance.now();
+  timer = setTimeout(() => { go(target + 1, true); }, remaining);
+}
+function freeze() {        // 暫停：扣掉已經跑掉的時間
+  if (timer) { remaining = Math.max(0, remaining - (performance.now() - startedAt)); clearTimeout(timer); timer = 0; }
+}
+function sync() {
+  ringFill.style.animationPlayState = running() ? 'running' : 'paused';
+  document.getElementById('icon').textContent = playing ? '❚❚' : '▶';
+  if (running()) arm(); else freeze();
+  log();
+}
+function go(i, auto) {
+  target = ((i % N) + N) % N;
+  remaining = DELAY; restartRing(); typeText(SLIDES[target][3]);
+  if (running()) arm();
+  log(auto ? '自動換張' : '手動換張（計時重來）');
+}
+function hold(reason, on) { on ? holds.add(reason) : holds.delete(reason); freeze(); sync(); }
+
+document.getElementById('play').onclick = () => { freeze(); playing = !playing; sync(); };
+document.getElementById('next').onclick = () => go(target + 1);
+document.getElementById('prev').onclick = () => go(target - 1);
+const prompt = document.getElementById('prompt');
+if (!matchMedia('(pointer: coarse)').matches) {
+  prompt.addEventListener('mouseenter', () => hold('滑到提示框', true));
+  prompt.addEventListener('mouseleave', () => hold('滑到提示框', false));
+}
+document.addEventListener('visibilitychange', () => hold('分頁在背景', document.hidden));
+
+// ---- 拖曳 ----
+stage.addEventListener('pointerdown', (e) => {
+  dragging = true; dragX = e.clientX; dragStartPos = pos; stage.classList.add('drag');
+  stage.setPointerCapture(e.pointerId); hold('按住拖曳', true);
+});
+stage.addEventListener('pointermove', (e) => { if (dragging) pos = dragStartPos - (e.clientX - dragX) / slideW(); });
+const endDrag = () => {
+  if (!dragging) return; dragging = false; stage.classList.remove('drag');
+  const moved = Math.round(pos) !== target;
+  hold('按住拖曳', false);
+  if (moved) go(Math.round(pos)); // 拖到別張：等於手動換張
+};
+stage.addEventListener('pointerup', endDrag); stage.addEventListener('pointercancel', endDrag);
+
+// ---- 打字提示框：先用隱形的量測元素量好最終高度，框不會一個字一個字跳 ----
+const txt = document.getElementById('txt'), measure = document.getElementById('measure'),
+      box = document.getElementById('txtbox'), caret = document.getElementById('caret');
+let typeTimer = 0;
+function typeText(s) {
+  clearInterval(typeTimer);
+  measure.textContent = s;
+  box.style.minHeight = measure.offsetHeight + 'px';
+  if (reduce) { txt.textContent = s; caret.style.display = 'none'; return; }
+  let n = 0; caret.style.display = '';
+  typeTimer = setInterval(() => {
+    if (n <= s.length) txt.textContent = s.slice(0, n++);
+    else { clearInterval(typeTimer); setTimeout(() => { if (txt.textContent === s) caret.style.display = 'none'; }, 2000); }
+  }, 90);
+}
+
+const logEl = document.getElementById('log');
+let lastEvt = '';
+function log(evt) {
+  if (evt) lastEvt = evt;
+  const left = running() ? remaining - (performance.now() - startedAt) : remaining;
+  logEl.textContent = `第 ${target + 1}/${N} 張｜${running() ? '播放中' : '暫停（' + ([...holds].join('、') || '按了暫停鍵') + '）'}｜剩 ${(Math.max(0, left) / 1000).toFixed(1)} 秒` + (lastEvt ? `\n最後事件：${lastEvt}` : '');
+}
+setInterval(log, 200);
+
+addEventListener('resize', layout);
+go(0); log('開始');
+</script>
+</body>
+</html>
