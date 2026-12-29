@@ -34,6 +34,8 @@
 | [可暫停的自動輪播（記住剩餘時間＋圓環進度）](techniques/pausable-autoplay-ring/) | UI／計時器 | figma.com | 2026-12-28 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/pausable-autoplay-ring/demo.html) |
 | [捲動加速的橢圓環形輪播](techniques/scroll-boost-orbit/) | 動畫／互動 | framer.com | 2026-12-28 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/scroll-boost-orbit/demo.html) |
 | [負延遲相位波](techniques/negative-delay-wave/) | CSS 動畫／效能 | framer.com | 2026-12-28 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/negative-delay-wave/demo.html) |
+| [斜紋玻璃折射（＋中間亮度顆粒、抖動）](techniques/fluted-glass-refraction/) | WebGL／後製特效 | raycast.com | 2026-12-29 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/fluted-glass-refraction/demo.html) |
+| [里程表數字滾輪](techniques/odometer-digit-roll/) | UI／數字動畫 | pitch.com | 2026-12-29 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/odometer-digit-roll/demo.html) |
 
 ## 已拆網站
 
@@ -56,6 +58,8 @@
 | tldraw.com | 1 | [sites/tldraw.com.md](sites/tldraw.com.md) |
 | figma.com | 1 | [sites/figma.com.md](sites/figma.com.md) |
 | framer.com | 2 | [sites/framer.com.md](sites/framer.com.md) |
+| raycast.com | 1 | [sites/raycast.com.md](sites/raycast.com.md) |
+| pitch.com | 1 | [sites/pitch.com.md](sites/pitch.com.md) |
 
 ## 原則
 

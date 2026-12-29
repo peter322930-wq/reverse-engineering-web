@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>里程表數字滾輪（odometer digit roll）</title>
+<style>
+  body{margin:0;background:#0d0d12;color:#eee;font:15px/1.6 system-ui,sans-serif}
+  .wrap{max-width:760px;margin:0 auto;padding:28px 18px}
+  h1{font-size:20px;margin:0 0 4px}
+  .card{background:#17171f;border-radius:14px;padding:18px;margin:16px 0}
+  .odo{vertical-align:middle;display:inline-flex;align-items:center;font:700 56px/1 Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;color:#fff}
+  .odo .sep{opacity:.45}
+  .odo .cell{position:relative;overflow:hidden;display:inline-block}
+  .odo .cell.roll{-webkit-mask-image:linear-gradient(#0000,#000 18%,#000 82%,#0000);mask-image:linear-gradient(#0000,#000 18%,#000 82%,#0000)}
+  .odo .strip{position:absolute;left:0;right:0;top:0;will-change:transform}
+  .odo .strip div{display:flex;align-items:center;justify-content:center}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+  button,select,input{font:inherit;background:#262633;color:#eee;border:1px solid #3a3a4a;border-radius:8px;padding:4px 10px}
+  .gold{color:#ffd35a}
+  .spacer{height:70vh;display:flex;align-items:flex-end;justify-content:center;opacity:.5}
+  small{opacity:.7}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>里程表數字滾輪</h1>
+  <small>每一位數是一條直的數字帶，用 transform 往上捲；7→3 會走 7,8,9,0,1,2,3（像真的里程表）。上下用 mask-image 淡出。</small>
+
+  <div class="card">
+    <div id="a" class="odo"></div>
+    <div class="row">
+      <input id="to" type="number" value="1284730" style="width:9em">
+      <select id="ease">
+        <option value="0,0,.2,1">平滑</option>
+        <option value=".34,1.56,.64,1">彈簧（超出一點再回來）</option>
+        <option value="linear">等速</option>
+      </select>
+      <button id="go">滾到這個數</button>
+      <button id="rand">隨機</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div>遊戲金幣（每位數錯開一點時間，看起來更像機械）：<span id="b" class="odo gold" style="font-size:36px"></span></div>
+    <div class="row"><button id="earn">+137 金幣</button><button id="spend">-58 金幣</button></div>
+  </div>
+
+  <div class="spacer">↓ 往下捲，下面的數字會跟著捲動進度轉</div>
+  <div class="card" id="scrollCard">
+    <div>捲動綁定模式（進度 0→1 直接對應數字帶的位置，不是播一次動畫）：</div>
+    <div id="c" class="odo" style="font-size:44px"></div>
+  </div>
+  <div class="spacer" style="align-items:flex-start">（到底了）</div>
+</div>
+<script>
+// 自己重寫的示範（原理參考 pitch.com 首頁的數字計數器元件）
+
+// 從 from 位數走到 to 位數要經過哪些數字；上升就往上繞（9 之後是 0），下降反過來
+function digitPath(from, to, up){
+  const seq = [];
+  if (from === to) return [from];
+  if (up) for (let d = from; ; d = (d+1)%10) { seq.push(d); if (d === to) break; }
+  else    for (let d = from; ; d = (d+9)%10) { seq.push(d); if (d === to) break; }
+  return seq;
+}
+// 把兩個數字對齊成一樣長（前面補 0），再插千分位逗號
+function layout(from, to){
+  const a = String(Math.abs(Math.round(from))), b = String(Math.abs(Math.round(to)));
+  const n = Math.max(a.length, b.length);
+  const A = a.padStart(n, '0'), B = b.padStart(n, '0');
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (i > 0 && (n - i) % 3 === 0) out.push({sep: ','});
+    out.push({from: +A[i], to: +B[i]});
+  }
+  // 前導的 0 如果頭尾都是 0 就不顯示（例如 0058 → 58）
+  while (out.length > 1 && (out[0].sep || (out[0].from === 0 && out[0].to === 0))) out.shift();
+  return out;
+}
+
+class Odometer {
+  constructor(el, value, {duration = 1.6, ease = '0,0,.2,1', stagger = 0} = {}) {
+    this.el = el; this.value = value; this.duration = duration; this.ease = ease; this.stagger = stagger;
+    this.render(value, value, false);
+  }
+  cellSize(){ const fs = parseFloat(getComputedStyle(this.el).fontSize); return {h: fs*1.2, w: fs*.62}; }
+  // progress === null：用 CSS transition 播；progress 是數字：直接設到那個位置（捲動模式）
+  render(from, to, animate, progress = null) {
+    const {h, w} = this.cellSize();
+    const up = to >= from;
+    this.el.textContent = '';
+    this.strips = [];
+    const cells = layout(from, to);
+    const digits = cells.filter(c => !c.sep).length;
+    let k = 0;
+    for (const c of cells) {
+      if (c.sep) { const s = document.createElement('span'); s.className = 'sep'; s.textContent = c.sep; this.el.append(s); continue; }
+      const seq = digitPath(c.from, c.to, up);
+      const cell = document.createElement('span');
+      cell.className = 'cell' + (seq.length > 1 ? ' roll' : '');
+      cell.style.height = h + 'px'; cell.style.width = w + 'px';
+      const strip = document.createElement('div'); strip.className = 'strip';
+      for (const d of seq) { const di = document.createElement('div'); di.style.height = h + 'px'; di.textContent = d; strip.append(di); }
+      cell.append(strip); this.el.append(cell);
+      const end = -(seq.length - 1) * h;
+      if (progress != null) { strip.style.transform = `translateY(${end*progress}px)`; }
+      else if (animate) {
+        const ease = this.ease === 'linear' ? 'linear' : `cubic-bezier(${this.ease})`;
+        // 越右邊（個位數）越晚開始，像機械齒輪帶動
+        const delay = this.stagger * (k);
+        strip.style.transition = `transform ${this.duration}s ${ease} ${delay}s`;
+        requestAnimationFrame(() => requestAnimationFrame(() => strip.style.transform = `translateY(${end}px)`));
+      } else strip.style.transform = `translateY(${end}px)`;
+      this.strips.push({strip, end});
+      k++;
+    }
+  }
+  // 捲動時只改 transform，不重建 DOM
+  setProgress(p){ for (const s of this.strips) s.strip.style.transform = `translateY(${s.end*p}px)`; }
+  to(next){ const prev = this.value; this.value = next; this.render(prev, next, true); }
+}
+
+const $ = id => document.getElementById(id);
+const A = new Odometer($('a'), 0);
+$('go').onclick = () => { A.ease = $('ease').value; A.to(Math.max(0, +$('to').value || 0)); };
+$('rand').onclick = () => { $('to').value = Math.floor(Math.random()*9999999); $('go').onclick(); };
+
+const B = new Odometer($('b'), 2026, {duration: .9, stagger: .06, ease: '.34,1.56,.64,1'});
+$('earn').onclick = () => B.to(B.value + 137);
+$('spend').onclick = () => B.to(Math.max(0, B.value - 58));
+
+// 捲動模式：元素從畫面底部進來到從頂部出去 = 進度 0→1
+const C = new Odometer($('c'), 0);
+const target = 86400;
+C.render(0, target, false, 0);
+function onScroll(){
+  const r = $('scrollCard').getBoundingClientRect();
+  const p = Math.min(1, Math.max(0, (innerHeight - r.top) / (innerHeight + r.height)));
+  C.setProgress(p);
+}
+addEventListener('scroll', onScroll, {passive: true}); onScroll();
+
+// 第一個區塊進到畫面才開始滾（只觸發一次）
+new IntersectionObserver(([e], io) => { if (e.isIntersecting) { $('go').onclick(); io.disconnect(); } }, {threshold: .2}).observe($('a'));
+</script>
+</body>
+</html>
