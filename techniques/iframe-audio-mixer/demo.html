@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iframe 小程式的系統混音器（iframe audio mixer）</title>
+<style>
+  body{margin:0;background:#0f5257;color:#111;font:14px/1.5 system-ui,sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding:20px 16px}
+  h1{font-size:20px;margin:0;color:#fff}
+  .lead{color:#d8f3f1;margin:4px 0 14px}
+  .win{background:#c9c9c9;border:2px solid;border-color:#fff #444 #444 #fff}
+  .bar{background:#1a237e;color:#fff;padding:3px 6px;display:flex;justify-content:space-between;align-items:center;font-weight:600}
+  .bar button{padding:0 7px}
+  button{font:inherit;background:#d6d6d6;border:2px solid;border-color:#fff #555 #555 #fff;padding:2px 10px;cursor:pointer}
+  button[aria-pressed=true]{border-color:#555 #fff #fff #555;background:#ffe08a}
+  button:focus-visible,input:focus-visible{outline:2px solid #1a237e}
+  #apps{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin:12px 0}
+  iframe{display:block;border:0;width:100%;height:118px;background:#eee}
+  .tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:#fff}
+  #tracks{padding:10px;display:grid;gap:8px}
+  .track{display:grid;grid-template-columns:minmax(90px,1.2fr) 2fr 2fr 3.8em 3.8em;gap:10px;align-items:center}
+  .track input{width:100%;min-width:0}
+  .track button{padding:2px 0}
+  .meter{height:14px;background:#222;overflow:hidden}
+  .meter i{display:block;height:100%;width:100%;transform-origin:0 0;transform:scaleX(0);background:linear-gradient(90deg,#3ddc6b 60%,#ffd447 80%,#ff4d4d)}
+  .empty{color:#444}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>iframe 小程式的系統混音器</h1>
+  <p class="lead">每個視窗都是獨立的 iframe，程式裡只寫一般的 <code>new AudioContext()</code> 或 <code>new Audio()</code>，不知道混音器存在。桌面在它們載入前換掉建構子，聲音就全部先經過下面的混音器。</p>
+  <div class="tools">
+    <button data-add="drum">＋ 鼓機</button><button data-add="arp">＋ 琶音器</button><button data-add="box">＋ 音樂盒（Audio 標籤）</button>
+    <label><input type="checkbox" id="inject" checked> 開新視窗時注入攔截程式</label>
+  </div>
+  <div id="apps"></div>
+  <div class="win"><div class="bar">系統混音器</div><div id="tracks"></div></div>
+</div>
+
+<!-- 這段會放在每個 iframe 的最前面，先於小程式自己的程式執行 -->
+<script type="text/plain" id="coreSource">
+(() => {
+  const host = parent.soundHost, id = frameElement.dataset.id;
+  // 用 Proxy 包住建構子：外觀、靜態屬性、instanceof 都不變，只有 new 的時候改走桌面
+  const wrap = make => ({ construct: (Target, args) => make(Target, args) });
+  window.AudioContext = new Proxy(window.AudioContext, wrap((T, args) => host.open(window, id, args)));
+
+  // <audio> 沒有 AudioContext，替它開一個共用的，把聲音從原本的喇叭路徑改接過來
+  let mediaCtx = null;
+  const routed = new WeakSet();
+  const route = el => {
+    if (routed.has(el)) return;             // 同一個元素只能接一次，第二次瀏覽器會丟錯
+    routed.add(el);
+    mediaCtx ??= host.open(window, id, []);
+    new MediaElementAudioSourceNode(mediaCtx, { mediaElement: el }).connect(mediaCtx.destination);
+  };
+  window.Audio = new Proxy(window.Audio, wrap((T, args) => { const el = new T(...args); route(el); return el; }));
+
+  // 寫在 HTML 裡或之後才加進來的 <audio>／<video> 也要接
+  const scan = node => {
+    if (node.nodeType !== 1) return;
+    if (node.matches('audio,video')) route(node);
+    node.querySelectorAll('audio,video').forEach(route);
+  };
+  new MutationObserver(list => list.forEach(m => m.addedNodes.forEach(scan)))
+    .observe(document.documentElement, { childList: true, subtree: true });
+
+  // 在小視窗裡點一下，也算使用者操作，可以把被瀏覽器暫停的聲音叫醒
+  for (const type of ['pointerup', 'keydown']) addEventListener(type, () => host.resumeAll(), true);
+})();
+</script>
+
+<!-- 三個小程式：完全照平常的寫法，沒有任何混音器相關的程式 -->
+<script type="text/plain" id="app-drum">
+const b = document.querySelector('button'); let ctx, timer, step = 0, next = 0;
+function hit(t, f0, f1, len, vol) {
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + len);
+  o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + len);
+}
+function tick() {
+  while (next < ctx.currentTime + .15) {
+    if (step % 4 === 0) hit(next, 150, 45, .28, .9);
+    if (step % 4 === 2) hit(next, 900, 300, .07, .35);
+    hit(next, 5200, 4000, .025, .12);
+    step++; next += .14;
+  }
+}
+b.onclick = () => {
+  ctx ??= new AudioContext();
+  if (timer) { clearInterval(timer); timer = 0; b.textContent = '播放'; }
+  else { next = ctx.currentTime + .05; timer = setInterval(tick, 40); b.textContent = '停止'; }
+};
+</script>
+<script type="text/plain" id="app-arp">
+const b = document.querySelector('button'); let ctx, timer, k = 0;
+const notes = [261.6, 329.6, 392, 523.3, 392, 329.6, 293.7, 349.2, 440, 587.3, 440, 349.2];
+b.onclick = () => {
+  ctx ??= new AudioContext();
+  if (timer) { clearInterval(timer); timer = 0; b.textContent = '播放'; return; }
+  b.textContent = '停止';
+  timer = setInterval(() => {
+    const t = ctx.currentTime;
+    const o = new OscillatorNode(ctx, { type: 'triangle', frequency: notes[k++ % notes.length] });
+    const g = new GainNode(ctx, { gain: .3 });
+    g.gain.setValueAtTime(.3, t); g.gain.exponentialRampToValueAtTime(.001, t + .35);
+    o.connect(g).connect(ctx.destination); o.start(); o.stop(t + .36);
+  }, 180);
+};
+</script>
+<script type="text/plain" id="app-box">
+const b = document.querySelector('button');
+// 現場算一段 WAV，當成一般的音檔用 <audio> 播
+const rate = 22050, tune = [659, 784, 988, 784, 880, 698, 587, 698], n = rate * .3 * tune.length | 0;
+const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+const str = (p, s) => [...s].forEach((c, k) => v.setUint8(p + k, c.charCodeAt(0)));
+str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+for (let k = 0; k < n; k++) {
+  const t = k / rate, s = Math.min(tune.length - 1, t / .3 | 0), age = t - s * .3;
+  v.setInt16(44 + k * 2, Math.sin(6.2832 * tune[s] * t) * Math.exp(-age * 9) * 12000, true);
+}
+const music = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' })));
+music.loop = true;
+b.onclick = () => { if (music.paused) { music.play(); b.textContent = '停止'; } else { music.pause(); b.textContent = '播放'; } };
+</script>
+
+<script>
+// 自己重寫的示範（原理參考 windows93.net 的 core.js）
+'use strict';
+const $ = id => document.getElementById(id);
+const NativeAudioContext = window.AudioContext;
+const tracks = new Map();         // 一個視窗一軌
+let master = .6, nextId = 1;
+
+window.soundHost = {
+  // iframe 裡 new AudioContext() 實際會跑到這裡
+  open(win, id, args) {
+    const track = tracks.get(id);
+    const ctx = new NativeAudioContext(...args);
+    const speaker = ctx.destination;                       // 真正的喇叭
+    const fader = new GainNode(ctx, {gain: 0});
+    const meter = new AnalyserNode(ctx, {fftSize: 1024});
+    fader.connect(meter).connect(speaker);
+    // 關鍵：在這個實例上蓋掉 destination，小程式以為接到喇叭，其實接到推桿
+    Object.defineProperty(ctx, 'destination', {value: fader});
+    Object.defineProperty(fader, 'maxChannelCount', {value: speaker.maxChannelCount});
+    track.outputs.push({ctx, fader, meter, data: new Float32Array(meter.fftSize)});
+    // 視窗關掉時沒人會幫忙 close，桌面自己收
+    win.addEventListener('pagehide', () => { if (ctx.state !== 'closed') ctx.close(); });
+    applyGains();
+    return ctx;
+  },
+  resumeAll() {
+    for (const t of tracks.values()) for (const o of t.outputs) if (o.ctx.state === 'suspended') o.ctx.resume();
+  },
+};
+for (const type of ['pointerup', 'keydown']) addEventListener(type, () => soundHost.resumeAll(), true);
+
+// 每個 AudioContext 各自接喇叭、不能互相連，所以總音量是乘進每一軌，不是一個共用節點
+function applyGains() {
+  const anySolo = [...tracks.values()].some(t => t.solo);
+  for (const t of tracks.values()) {
+    const g = t.muted || (anySolo && !t.solo) ? 0 : t.volume * master;
+    for (const o of t.outputs) if (o.ctx.state !== 'closed') o.fader.gain.setTargetAtTime(g, o.ctx.currentTime, .015);  // 慢慢靠過去，拉推桿不會有爆音
+  }
+}
+
+const NAMES = {drum: '鼓機', arp: '琶音器', box: '音樂盒'};
+function openApp(kind) {
+  const id = String(nextId++), injected = $('inject').checked;
+  const name = `${NAMES[kind]} ${id}`;
+  const win = document.createElement('div'); win.className = 'win';
+  win.innerHTML = `<div class="bar"><span></span><button aria-label="關閉">×</button></div>`;
+  win.querySelector('span').textContent = name;
+  const frame = document.createElement('iframe');
+  frame.dataset.id = id; frame.title = name;
+  tracks.set(id, {id, name, injected, volume: .8, muted: false, solo: false, level: 0, outputs: []});
+  const s = code => '<script>' + code + '<\/script>';
+  frame.srcdoc = '<!DOCTYPE html><meta charset="utf-8">' + (injected ? s($('coreSource').textContent) : '') +
+    '<style>body{font:14px system-ui;margin:14px;color:#222}button{font:inherit;padding:4px 16px}</style>' +
+    `<p>${injected ? '聲音會進混音器' : '沒注入：直接出喇叭，混音器管不到'}</p><button>播放</button>` + s($('app-' + kind).textContent);
+  win.append(frame); $('apps').append(win);
+  win.querySelector('.bar button').onclick = () => { win.remove(); tracks.delete(id); applyGains(); renderTracks(); };
+  renderTracks();
+}
+
+function renderTracks() {
+  const box = $('tracks'); box.textContent = '';
+  const row = (label, value, onInput) => {
+    const el = document.createElement('div'); el.className = 'track';
+    el.innerHTML = '<span></span><input type="range" min="0" max="1" step=".01"><div class="meter"><i></i></div>';
+    el.firstChild.textContent = label;
+    const r = el.querySelector('input'); r.value = value; r.setAttribute('aria-label', label === '總音量' ? label : label + '音量');
+    r.oninput = () => { onInput(+r.value); applyGains(); };
+    box.append(el); return el;
+  };
+  const m = row('總音量', master, v => master = v); masterBar = m.querySelector('i');
+  for (const t of tracks.values()) {
+    const el = row(t.name, t.volume, v => t.volume = v);
+    t.bar = el.querySelector('i');
+    for (const [key, text] of [['muted', '靜音'], ['solo', '獨奏']]) {
+      const b = document.createElement('button'); b.textContent = text; b.setAttribute('aria-pressed', t[key]);
+      b.onclick = () => { t[key] = !t[key]; b.setAttribute('aria-pressed', t[key]); applyGains(); };
+      el.append(b);
+    }
+    if (!t.injected) { el.style.opacity = .45; el.firstChild.textContent += '（沒接上）'; }
+  }
+}
+let masterBar;
+
+// 音量表：讀每一軌推桿之後的波形，算均方根
+function meters() {
+  let sum = 0;
+  for (const t of tracks.values()) {
+    let e = 0;
+    for (const o of t.outputs) {
+      if (o.ctx.state !== 'running') continue;
+      o.meter.getFloatTimeDomainData(o.data);
+      let q = 0; for (const x of o.data) q += x * x;
+      e += q / o.data.length;
+    }
+    const rms = Math.sqrt(e); sum += e;
+    t.level = Math.max(rms, t.level * .88);               // 上去快、下來慢，比較好讀
+    if (t.bar) t.bar.style.transform = `scaleX(${Math.min(1, t.level * 3)})`;
+  }
+  masterLevel = Math.max(Math.sqrt(sum), masterLevel * .88);
+  masterBar.style.transform = `scaleX(${Math.min(1, masterLevel * 3)})`;
+  requestAnimationFrame(meters);
+}
+let masterLevel = 0;
+
+document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => openApp(b.dataset.add));
+['drum', 'arp', 'box'].forEach(openApp);
+meters();
+</script>
+</body>
+</html>

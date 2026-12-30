@@ -36,6 +36,8 @@
 | [負延遲相位波](techniques/negative-delay-wave/) | CSS 動畫／效能 | framer.com | 2026-12-28 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/negative-delay-wave/demo.html) |
 | [斜紋玻璃折射（＋中間亮度顆粒、抖動）](techniques/fluted-glass-refraction/) | WebGL／後製特效 | raycast.com | 2026-12-29 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/fluted-glass-refraction/demo.html) |
 | [里程表數字滾輪](techniques/odometer-digit-roll/) | UI／數字動畫 | pitch.com | 2026-12-29 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/odometer-digit-roll/demo.html) |
+| [遮罩預先烤進圖片＋全影格預跑](techniques/mask-bake-prewarm/) | 效能／Canvas 2D | discord.com | 2026-12-30 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/mask-bake-prewarm/demo.html) |
+| [iframe 小程式的系統混音器](techniques/iframe-audio-mixer/) | 音訊／iframe 架構 | windows93.net | 2026-12-30 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/iframe-audio-mixer/demo.html) |
 
 ## 已拆網站
 
@@ -60,6 +62,8 @@
 | framer.com | 2 | [sites/framer.com.md](sites/framer.com.md) |
 | raycast.com | 1 | [sites/raycast.com.md](sites/raycast.com.md) |
 | pitch.com | 1 | [sites/pitch.com.md](sites/pitch.com.md) |
+| discord.com | 1 | [sites/discord.com.md](sites/discord.com.md) |
+| windows93.net | 1 | [sites/windows93.net.md](sites/windows93.net.md) |
 
 ## 原則
 

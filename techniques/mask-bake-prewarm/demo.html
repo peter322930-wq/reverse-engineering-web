@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>遮罩預先烤進圖片＋全影格預跑（mask bake & prewarm）</title>
+<style>
+  body{margin:0;background:#0d0d12;color:#eee;font:15px/1.6 system-ui,sans-serif}
+  .wrap{max-width:860px;margin:0 auto;padding:24px 18px}
+  h1{font-size:20px;margin:0 0 4px}
+  small{opacity:.72}
+  .card{background:#17171f;border-radius:14px;padding:16px;margin:14px 0}
+  canvas{display:block;width:100%;border-radius:10px;background:#20243a}
+  #stage{cursor:pointer;touch-action:manipulation}
+  .row{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:10px}
+  button{font:inherit;background:#262633;color:#eee;border:1px solid #3a3a4a;border-radius:8px;padding:4px 12px;cursor:pointer}
+  button:focus-visible,input:focus-visible{outline:2px solid #8ea2ff}
+  table{border-collapse:collapse;width:100%;margin-top:8px}
+  td,th{border-bottom:1px solid #2c2c3a;padding:4px 8px;text-align:left}
+  td.n{font-variant-numeric:tabular-nums}
+  #parts{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-top:8px}
+  #parts figure{margin:0;text-align:center;font-size:12px}
+  #parts canvas{background:repeating-conic-gradient(#2a2a38 0 25%,#20202b 0 50%) 0/16px 16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>遮罩預先烤進圖片＋全影格預跑</h1>
+  <small>動畫角色由很多張貼圖組成，每張都用貝茲曲線遮罩裁形狀。遮罩不會動的零件，開播前先裁好存成透明圖，播放時就只剩「貼圖」。點角色換動作。</small>
+
+  <div class="card">
+    <canvas id="stage" width="1100" height="460" aria-label="機器人動畫，點一下換動作"></canvas>
+    <div class="row">
+      <label><input type="radio" name="mode" value="baked" checked> 預先烤好</label>
+      <label><input type="radio" name="mode" value="live"> 每幀即時裁切</label>
+      <label>隻數 <input type="range" id="count" min="1" max="60" value="6"> <span id="countV">6</span></label>
+    </div>
+    <div class="row"><small id="status">準備中…</small></div>
+  </div>
+
+  <div class="card">
+    <button id="bench">跑一次比較</button>
+    <small>兩種畫法輪流畫同樣的 60 格 × 40 隻，各 5 回合取中位數（結果跟裝置有關）</small>
+    <table><thead><tr><th>畫法</th><th>每格耗時</th><th>每格裁切次數</th></tr></thead>
+      <tbody><tr><td>每幀即時裁切</td><td class="n" id="tLive">—</td><td class="n" id="cLive">—</td></tr>
+      <tr><td>預先烤好</td><td class="n" id="tBaked">—</td><td class="n" id="cBaked">—</td></tr></tbody></table>
+    <div><small id="diff"></small></div>
+  </div>
+
+  <div class="card">
+    <div>零件：上排是原始貼圖，下排是處理後</div>
+    <div id="parts"></div>
+  </div>
+</div>
+<script>
+// 自己重寫的示範（原理參考 discord.com 首頁機器人彩蛋的 Lottie 前處理）
+'use strict';
+const $ = id => document.getElementById(id);
+const TAU = Math.PI * 2, FRAMES = 60, S = 200;   // S：每張貼圖的邊長
+
+/* ---------- 1. 路徑：跟 Lottie 一樣的 v（頂點）、i（進入控制點）、o（離開控制點），控制點是相對座標 ---------- */
+function trace(ctx, p) {
+  const {v, i, o} = p, n = v.length;
+  ctx.moveTo(v[0][0], v[0][1]);
+  for (let k = 1; k <= n; k++) {
+    const a = k - 1, b = k % n;
+    ctx.bezierCurveTo(v[a][0]+o[a][0], v[a][1]+o[a][1], v[b][0]+i[b][0], v[b][1]+i[b][1], v[b][0], v[b][1]);
+  }
+  ctx.closePath();
+}
+function ellipse(cx, cy, rx, ry) {
+  const k = .5523;
+  return {v: [[cx,cy-ry],[cx+rx,cy],[cx,cy+ry],[cx-rx,cy]],
+          o: [[rx*k,0],[0,ry*k],[-rx*k,0],[0,-ry*k]],
+          i: [[-rx*k,0],[0,-ry*k],[rx*k,0],[0,ry*k]]};
+}
+function round(x, y, w, h, r) {               // 圓角矩形：8 個頂點
+  const k = r * .5523, z = [0,0];
+  return {v: [[x+r,y],[x+w-r,y],[x+w,y+r],[x+w,y+h-r],[x+w-r,y+h],[x+r,y+h],[x,y+h-r],[x,y+r]],
+          o: [z,[k,0],z,[0,k],z,[-k,0],z,[0,-k]],
+          i: [[-k,0],z,[0,-k],z,[k,0],z,[0,k],z]};
+}
+
+/* ---------- 2. 貼圖：程式畫的方形底圖，形狀全靠遮罩 ---------- */
+function texture(base, line, kind) {
+  const c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, S, S);
+  grad.addColorStop(0, line); grad.addColorStop(.45, base); grad.addColorStop(1, '#1b1f45');
+  g.fillStyle = grad; g.fillRect(0, 0, S, S);
+  g.globalAlpha = .22; g.strokeStyle = '#fff'; g.lineWidth = 3;
+  for (let k = -S; k < S; k += 18) {
+    g.beginPath();
+    if (kind === 'dots') { for (let y = 8; y < S; y += 18) { g.moveTo(k+S/2+3, y); g.arc(k+S/2, y, 3, 0, TAU); } }
+    else { g.moveTo(k, 0); g.lineTo(k + S, S); }
+    g.stroke();
+  }
+  return c;
+}
+const still = path => () => path;
+/* 遮罩模式：a 相加、s 挖掉、i 取交集。path 是「影格 → 路徑」的函式，animated 代表遮罩自己會動 */
+const LAYERS = [
+  {name:'左腳', img:texture('#5865f2','#9aa5ff'), at:[-34,92], size:70, masks:[{mode:'a', path:still(round(60,20,70,160,30))}], move:(t,a)=>({y:a===2?-8*Math.abs(Math.sin(t*TAU)):0, r:a===2?.25*Math.sin(t*TAU):0})},
+  {name:'右腳', img:texture('#5865f2','#9aa5ff'), at:[34,92],  size:70, masks:[{mode:'a', path:still(round(60,20,70,160,30))}], move:(t,a)=>({y:a===2?-8*Math.abs(Math.cos(t*TAU)):0, r:a===2?-.25*Math.sin(t*TAU):0})},
+  {name:'身體', img:texture('#404eed','#8796ff','dots'), at:[0,44], size:130, masks:[{mode:'a', path:still(round(20,20,160,160,46))},{mode:'s', path:still(ellipse(100,104,30,30))}], move:()=>({})},
+  {name:'核心', img:texture('#23a55a','#c8ffe0'), at:[0,46], size:50, masks:[{mode:'a', path:still(ellipse(100,100,86,86))},{mode:'s', path:still(ellipse(100,100,42,42))}], move:t=>({r:t*TAU})},
+  {name:'左手', img:texture('#5865f2','#b3bcff'), at:[-82,40], size:84, masks:[{mode:'a', path:still(round(66,10,68,180,34))},{mode:'s', path:still(ellipse(100,40,14,14))}], move:(t,a)=>({r:.35+.12*Math.sin(t*TAU)})},
+  {name:'右手', img:texture('#5865f2','#b3bcff'), at:[82,40],  size:84, masks:[{mode:'a', path:still(round(66,10,68,180,34))},{mode:'s', path:still(ellipse(100,40,14,14))}], move:(t,a)=>a===1?{y:-34,r:2.5+.5*Math.sin(t*TAU*2)}:{r:-.35-.12*Math.sin(t*TAU)}},
+  {name:'頭',   img:texture('#5865f2','#c3caff'), at:[0,-48], size:150, masks:[{mode:'a', path:still(ellipse(100,100,96,84))},{mode:'i', path:still(round(10,30,180,140,56))}], move:t=>({r:.05*Math.sin(t*TAU), y:2*Math.sin(t*TAU)})},
+  {name:'面罩', img:texture('#11142e','#39407c'), at:[0,-46], size:110, masks:[{mode:'a', path:still(round(10,50,180,100,48))}], move:t=>({r:.05*Math.sin(t*TAU), y:2*Math.sin(t*TAU)})},
+  // 眼睛的遮罩每格都不同（眨眼），不能烤，要留著即時裁
+  {name:'眼睛（會眨）', img:texture('#ffd35a','#fff6d6'), at:[0,-46], size:84, animated:true, masks:[{mode:'a', path:f=>{
+      const open = f > 48 && f < 56 ? .12 : 1, L = ellipse(50,100,24,30*open), R = ellipse(150,100,24,30*open);
+      return [L, R]; }}], move:t=>({y:2*Math.sin(t*TAU)})},
+];
+
+/* ---------- 3. 即時裁切：每格、每個零件都要重跑一次路徑和 clip ---------- */
+let clipCalls = 0;
+function drawClipped(ctx, layer, f) {
+  ctx.save();
+  for (const m of layer.masks) {
+    const p = m.path(f), list = Array.isArray(p) ? p : [p];
+    ctx.beginPath();
+    if (m.mode === 's') ctx.rect(0, 0, S, S);
+    for (const one of list) trace(ctx, one);
+    ctx.clip(m.mode === 's' ? 'evenodd' : 'nonzero'); clipCalls++;
+  }
+  ctx.drawImage(layer.img, 0, 0);
+  ctx.restore();
+}
+
+/* ---------- 4. 預烤：先確認「烤了不會變樣」，再把遮罩合成一張、乘進貼圖 ---------- */
+const canBake = l => !l.animated && l.masks.length > 0 && l.masks.every(m => 'asi'.includes(m.mode));
+const MODE_OP = {a: 'source-over', s: 'destination-out', i: 'destination-in'};
+async function bake(layer) {
+  if (!canBake(layer)) return null;
+  const mask = document.createElement('canvas'); mask.width = mask.height = S;
+  const g = mask.getContext('2d'); g.fillStyle = '#000';
+  if (layer.masks[0].mode !== 'a') g.fillRect(0, 0, S, S);  // 第一個不是「相加」時，底要從全滿開始挖
+  for (const m of layer.masks) {
+    g.globalCompositeOperation = MODE_OP[m.mode];
+    g.beginPath(); trace(g, m.path(0)); g.fill();
+  }
+  g.globalCompositeOperation = 'source-in';                   // 只留遮罩範圍內的貼圖
+  g.drawImage(layer.img, 0, 0);
+  return createImageBitmap(mask);                             // 點陣圖已解碼，第一次貼不會卡
+}
+
+/* ---------- 5. 畫一隻、畫一格 ---------- */
+let baked = [];
+function drawRobot(ctx, x, y, scale, f, act, mode) {
+  const t = f / FRAMES;
+  const hop = act === 2 ? -26 * Math.abs(Math.sin(t * TAU)) : 0;
+  LAYERS.forEach((l, k) => {
+    const m = l.move(t, act), q = l.size / S * scale;
+    ctx.save();
+    ctx.translate(x + l.at[0]*scale, y + (l.at[1] + (m.y||0) + hop)*scale);
+    ctx.rotate(m.r || 0); ctx.scale(q, q); ctx.translate(-S/2, -S/2);
+    if (mode === 'baked' && baked[k]) ctx.drawImage(baked[k], 0, 0);
+    else drawClipped(ctx, l, f);
+    ctx.restore();
+  });
+}
+function drawScene(ctx, W, H, count, f, act, mode) {
+  ctx.clearRect(0, 0, W, H);
+  const cols = Math.min(count, Math.ceil(Math.sqrt(count * W / H))), rows = Math.ceil(count / cols);
+  const cw = W / cols, ch = H / rows, scale = Math.min(cw / 260, ch / 290);
+  for (let k = 0; k < count; k++)
+    drawRobot(ctx, (k % cols + .5) * cw, ((k / cols | 0) + .5) * ch, scale, (f + k * 7) % FRAMES, act, mode);
+}
+
+/* ---------- 6. 準備：烤圖 → 在看不到的畫布上把每一格都走一遍 ---------- */
+let ready = false;
+async function prepare() {
+  const t0 = performance.now();
+  baked = await Promise.all(LAYERS.map(bake));
+  const t1 = performance.now();
+  const hidden = document.createElement('canvas'); hidden.width = 260; hidden.height = 290;
+  const g = hidden.getContext('2d');
+  for (let act = 0; act < 3; act++) for (let f = 0; f < FRAMES; f++) drawScene(g, 260, 290, 1, f, act, 'baked');
+  const t2 = performance.now();
+  ready = true;
+  const n = baked.filter(Boolean).length;
+  $('status').textContent = `烤好 ${n}/${LAYERS.length} 個零件（${(t1-t0).toFixed(1)} ms）、預跑 ${FRAMES*3} 格（${(t2-t1).toFixed(1)} ms）；會動的遮罩 ${LAYERS.length-n} 個保留即時裁切`;
+  showParts();
+}
+function showParts() {
+  LAYERS.forEach((l, k) => {
+    const fig = document.createElement('figure');
+    for (const mode of ['raw', 'done']) {
+      const c = document.createElement('canvas'); c.width = c.height = S;
+      const g = c.getContext('2d');
+      if (mode === 'raw') g.drawImage(l.img, 0, 0);
+      else if (baked[k]) g.drawImage(baked[k], 0, 0); else drawClipped(g, l, 0);
+      c.style.marginBottom = '4px'; fig.append(c);
+    }
+    fig.append(l.name + (baked[k] ? '' : '：沒烤')); $('parts').append(fig);
+  });
+}
+
+/* ---------- 7. 播放：快到畫面前 600px 才開始準備；離開畫面就停 ---------- */
+const stage = $('stage'), sctx = stage.getContext('2d');
+let act = 0, visible = false, start = 0;
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+function loop(now) {
+  if (!visible) return;
+  if (ready) drawScene(sctx, stage.width, stage.height, +$('count').value, Math.floor((now - start) / 1000 * 30) % FRAMES, act, mode());
+  requestAnimationFrame(loop);
+}
+stage.onclick = () => { act = (act + 1) % 3; start = performance.now(); };
+$('count').oninput = () => $('countV').textContent = $('count').value;
+const near = new IntersectionObserver(([e]) => { if (e.isIntersecting) { near.disconnect(); prepare(); } }, {rootMargin: '0px 0px 600px 0px'});
+near.observe(stage);
+new IntersectionObserver(([e]) => { const was = visible; visible = e.isIntersecting; if (visible && !was) requestAnimationFrame(loop); }).observe(stage);
+
+/* ---------- 8. 比較 ---------- */
+$('bench').onclick = async () => {
+  if (!ready) return;
+  $('bench').disabled = true;
+  const c = document.createElement('canvas'); c.width = 1100; c.height = 460;
+  const g = c.getContext('2d'), N = 40, times = {live: [], baked: []}, calls = {};
+  for (let round = 0; round < 6; round++) for (const m of ['live', 'baked']) {
+    await new Promise(r => setTimeout(r, 0));
+    clipCalls = 0;
+    const t = performance.now();
+    for (let f = 0; f < FRAMES; f++) drawScene(g, c.width, c.height, N, f, 1, m);
+    g.getImageData(0, 0, 1, 1);                               // 逼瀏覽器真的畫完再停錶
+    if (round) times[m].push((performance.now() - t) / FRAMES); // 第 0 回合暖身不算
+    calls[m] = clipCalls / FRAMES;
+  }
+  const mid = a => a.sort((x, y) => x - y)[a.length >> 1];
+  $('tLive').textContent = mid(times.live).toFixed(2) + ' ms'; $('tBaked').textContent = mid(times.baked).toFixed(2) + ' ms';
+  $('cLive').textContent = calls.live; $('cBaked').textContent = calls.baked;
+  // 同一格用兩種畫法各畫一次，逐點比對
+  const px = m => { g.clearRect(0,0,c.width,c.height); drawScene(g, c.width, c.height, 1, 10, 1, m); return g.getImageData(0, 0, c.width, c.height).data; };
+  const A = px('live'), B = px('baked'); let used = 0, off = 0;
+  for (let k = 0; k < A.length; k += 4) {
+    if (!A[k+3] && !B[k+3]) continue;
+    used++;
+    if (Math.max(Math.abs(A[k]-B[k]), Math.abs(A[k+1]-B[k+1]), Math.abs(A[k+2]-B[k+2]), Math.abs(A[k+3]-B[k+3])) > 32) off++;
+  }
+  $('diff').textContent = `畫面比對：有畫到的 ${used} 個像素裡，差異明顯（任一色版差超過 32）的有 ${off} 個（${(off/used*100).toFixed(2)}%），來自邊緣反鋸齒算法不同`;
+  $('bench').disabled = false;
+};
+</script>
+</body>
+</html>
