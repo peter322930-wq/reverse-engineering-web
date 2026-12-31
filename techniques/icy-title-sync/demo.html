@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>從音樂串流裡即時讀歌名（ICY metadata）</title>
+<style>
+  body{margin:0;background:#f7ecdd;color:#222;font:15px/1.6 system-ui,sans-serif}
+  .wrap{max-width:860px;margin:0 auto;padding:26px 18px}
+  h1{font-size:21px;margin:0 0 4px}
+  .card{background:#fff;border:1px solid #222;border-bottom-width:3px;border-radius:8px;padding:14px 16px;margin:14px 0}
+  .now{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .now b{display:block;font-size:19px;min-height:1.6em}
+  .now small,.legend{color:#666}
+  canvas{display:block;width:100%;height:110px;background:#fff8ee;border:1px solid #222;border-radius:4px}
+  button{font:inherit;background:#ffd1e3;border:1px solid #222;border-bottom-width:2px;border-radius:6px;padding:4px 12px;cursor:pointer}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
+  .badge{border:1px solid #222;border-radius:99px;padding:1px 10px;font-size:13px}
+  .badge.icy{background:#b9f0cf}.badge.poll{background:#ffd98a}
+  .k{display:inline-block;width:12px;height:12px;border:1px solid #222;vertical-align:-1px;margin:0 4px 0 10px}
+  table{border-collapse:collapse;font-variant-numeric:tabular-nums}
+  td{padding:2px 18px 2px 0}
+  @media(max-width:560px){.now{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>從音樂串流裡即時讀歌名</h1>
+  <small>網路電台每送固定長度的聲音，就夾一小段文字（歌名）。邊收邊把兩種資料拆開，換歌的那一刻就知道。這頁的「電台」是瀏覽器自己即時產生的，不連任何外部網站。</small>
+
+  <div class="card">
+    <div class="now">
+      <div><small>資料一到就換（會比聲音早）</small><b id="early">—</b></div>
+      <div><small>等聲音真的播到才換</small><b id="synced">—</b></div>
+    </div>
+    <div class="row">
+      <span id="src" class="badge poll">連線中</span>
+      <button id="snd">開啟聲音</button>
+      <button id="cut">模擬斷線</button>
+      <label><input id="raw" type="checkbox"> 不拆開，整串直接當聲音播（會聽到雜音）</label>
+    </div>
+  </div>
+
+  <div class="card">
+    <canvas id="cv"></canvas>
+    <div class="legend">
+      <span class="k" style="background:#8ecbff;margin-left:0"></span>聲音
+      <span class="k" style="background:#ffc400"></span>長度（1 byte）
+      <span class="k" style="background:#ff2f8e"></span>歌名文字
+      <span class="k" style="background:#222"></span>網路封包的切點
+      <span class="k" style="background:#0a9d4b"></span>現在播到這裡
+    </div>
+  </div>
+
+  <div class="card">
+    <table>
+      <tr><td>聲音</td><td id="sA"></td><td>歌名資料</td><td id="sM"></td></tr>
+      <tr><td>收到的封包</td><td id="sC"></td><td>歌名剛好被封包切斷</td><td id="sS"></td></tr>
+      <tr><td>拆完逐 byte 比對原始聲音</td><td id="sV" colspan="3"></td></tr>
+    </table>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+/* ───────── 1. 拆解器：可以直接拿去用的部分 ───────── */
+// 協定：[聲音 metaint bytes][1 byte 長度 L][L×16 bytes 文字，尾端補 0] 重複。L=0 表示歌名沒變。
+class IcyDemuxer {
+  constructor(metaint, { onAudio, onTitle, onSegment }) {
+    this.metaint = metaint;
+    this.cb = { onAudio, onTitle, onSegment };
+    this.audioLeft = metaint;   // 離下一個長度 byte 還有多少聲音
+    this.meta = null;           // 正在拼的文字區塊（可能跨好幾個封包）
+    this.metaPos = 0;
+    this.audioBytes = 0;
+    this.title = null;
+  }
+  push(chunk) {
+    let i = 0;
+    while (i < chunk.length) {
+      if (this.meta) {
+        const n = Math.min(this.meta.length - this.metaPos, chunk.length - i);
+        this.meta.set(chunk.subarray(i, i + n), this.metaPos);
+        this.metaPos += n; i += n;
+        const done = this.metaPos === this.meta.length;
+        this.cb.onSegment?.('meta', n, !done);
+        if (done) { this.#finish(this.meta); this.meta = null; this.audioLeft = this.metaint; }
+      } else if (this.audioLeft > 0) {
+        const n = Math.min(this.audioLeft, chunk.length - i);
+        this.cb.onAudio?.(chunk.subarray(i, i + n));
+        this.audioLeft -= n; this.audioBytes += n; i += n;
+        this.cb.onSegment?.('audio', n);
+      } else {
+        const size = chunk[i++] * 16;
+        this.cb.onSegment?.('len', 1);
+        if (size) { this.meta = new Uint8Array(size); this.metaPos = 0; }
+        else this.audioLeft = this.metaint;
+      }
+    }
+  }
+  #finish(bytes) {
+    const m = new TextDecoder().decode(bytes).match(/StreamTitle='(.*?)';/s);
+    const t = m && m[1].trim();
+    if (t && t !== this.title) { this.title = t; this.cb.onTitle?.(t, this.audioBytes); }
+  }
+}
+
+/* ───────── 2. 假電台：8-bit PCM ＋ 真的 ICY 格式 ───────── */
+const SR = 22050, METAINT = 4096, SONG = 7, LEAD = 1.8;
+const SONGS = ['泳池俱樂部 - 午後三點', '夏日快艇 - Sunset Drive', '棕櫚樹 - It\'s Fine', '檸檬汽水 - 慢慢喝'];
+const SCALE = [0, 2, 4, 7, 9, 12, 14, 16];
+const songAt = n => Math.floor(n / SR / SONG) % SONGS.length;
+function sampleAt(n) {            // 只由位置決定，拆完才能逐 byte 對答案
+  const t = n / SR, s = songAt(n), speed = [4, 6, 5, 3][s];
+  const step = Math.floor(t * speed), p = t * speed - step;
+  const f = [262, 220, 294, 196][s] * 2 ** (SCALE[(step * (s * 2 + 3)) % 8] / 12);
+  const env = Math.min(1, p * 30) * (1 - p) ** 2;
+  return 128 + Math.round(46 * env * Math.sin(6.28318 * f * t) + 18 * env * Math.sin(6.28318 * f / 2 * t));
+}
+function makeStation(startAt, aheadSeconds) {
+  let n = startAt, left = METAINT, sent = null, q = [];
+  const block = () => {
+    const title = SONGS[songAt(n)];
+    if (title === sent) return [0];
+    sent = title;
+    const txt = new TextEncoder().encode(`StreamTitle='${title}';`);
+    const L = Math.ceil(txt.length / 16), b = new Uint8Array(1 + L * 16);
+    b[0] = L; b.set(txt, 1);
+    return [...b];
+  };
+  return new ReadableStream({
+    async pull(c) {
+      while (aheadSeconds(n - startAt) > LEAD) await new Promise(r => setTimeout(r, 40));
+      const out = new Uint8Array(300 + Math.random() * 2600 | 0);   // 封包大小不固定，跟真的網路一樣
+      for (let i = 0; i < out.length;) {
+        if (q.length) out[i++] = q.shift();
+        else if (left === 0) { q = block(); left = METAINT; }
+        else { out[i++] = sampleAt(n++); left--; }
+      }
+      c.enqueue(out);
+    }
+  }, { highWaterMark: 0 });
+}
+
+/* ───────── 3. 播放與畫面 ───────── */
+let ctx = null, run = 0, stats, segs, pending, playStart, position = 0, reader = null;
+const clock = () => ctx ? ctx.currentTime : performance.now() / 1000;
+const played = () => Math.max(0, (clock() - playStart) * SR);
+
+function schedule(bytes, at) {
+  if (!ctx) return;
+  const b = ctx.createBuffer(1, bytes.length, SR), d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (bytes[i] - 128) / 128;
+  const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start(Math.max(at, ctx.currentTime));
+}
+function source(live) {
+  $('src').textContent = live ? 'ICY 即時' : '備援：每 10 秒問一次伺服器';
+  $('src').className = 'badge ' + (live ? 'icy' : 'poll');
+}
+
+async function connect() {
+  const me = ++run, base = position;
+  stats = { audio: 0, meta: 0, chunks: 0, split: 0, bad: 0 };
+  segs = []; pending = []; playStart = clock() + .15;
+  let out = 0, live = false;
+  const push = bytes => { schedule(bytes, playStart + out / SR); out += bytes.length; };
+  const dx = new IcyDemuxer(METAINT, {
+    onAudio(a) {
+      for (let i = 0; i < a.length; i++) if (a[i] !== sampleAt(base + stats.audio + i)) stats.bad++;
+      stats.audio += a.length;
+      if (!$('raw').checked) push(a);
+    },
+    onTitle(t, at) {
+      if (!live) { live = true; source(true); }
+      $('early').textContent = t; pending.push({ t, at });
+    },
+    onSegment(type, n, split) {
+      if (type !== 'audio') stats.meta += n;
+      if (split) stats.split++;
+      segs.push({ type, n, at: dx.audioBytes }); if (segs.length > 400) segs.shift();
+    }
+  });
+  reader = makeStation(base, bytes => bytes / SR - (clock() - playStart)).getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (me !== run || done) break;
+      stats.chunks++; segs.push({ type: 'cut', n: 0, at: dx.audioBytes });
+      if ($('raw').checked) push(value);
+      dx.push(value);
+    }
+  } catch {}
+}
+function stop() { position += Math.floor(played()); run++; reader?.cancel().catch(() => {}); }
+
+$('snd').onclick = async () => {
+  stop();
+  if (ctx) { await ctx.close(); ctx = null; $('snd').textContent = '開啟聲音'; }
+  else { ctx = new AudioContext(); await ctx.resume(); $('snd').textContent = '關閉聲音'; }
+  connect();
+};
+$('cut').onclick = () => {
+  stop(); source(false); $('cut').disabled = true;
+  $('early').textContent = $('synced').textContent = '（改問伺服器）' + SONGS[songAt(position)];
+  setTimeout(() => { $('cut').disabled = false; connect(); }, 2500);
+};
+
+const cv = $('cv'), g = cv.getContext('2d');
+const COLOR = { audio: '#8ecbff', len: '#ffc400', meta: '#ff2f8e' };
+const kb = n => (n / 1024).toFixed(1) + ' KB';
+function draw() {
+  requestAnimationFrame(draw);
+  const w = cv.width = cv.clientWidth * devicePixelRatio, h = cv.height = cv.clientHeight * devicePixelRatio, u = devicePixelRatio;
+  const now = played();
+  while (pending.length && pending[0].at <= now) $('synced').textContent = pending.shift().t;
+  // 從最右邊（最新收到）往左畫；歌名太短，放大到看得見
+  let x = w - 6 * u;
+  const per = (LEAD + .8) * SR / cv.clientWidth;      // 一個像素代表幾 byte：永遠看得到整段緩衝
+  for (let i = segs.length - 1; i >= 0 && x > 0; i--) {
+    const s = segs[i];
+    if (s.type === 'cut') { g.fillStyle = '#222'; g.fillRect(x, h * .78, u, h * .14); continue; }
+    const sw = s.type === 'audio' ? s.n / per * u : s.type === 'len' ? 4 * u : Math.max(4, s.n / 5) * u;
+    g.fillStyle = COLOR[s.type];
+    const tall = s.type === 'audio' ? .5 : .66;
+    g.fillRect(x - sw, h * (.76 - tall), sw + .5, h * tall);
+    if (s.type === 'audio' && s.at >= now && s.at - s.n < now) {
+      g.fillStyle = '#0a9d4b'; g.fillRect(x - (s.at - now) / per * u - u, h * .06, 3 * u, h * .86);
+    }
+    x -= sw;
+  }
+  $('sA').textContent = kb(stats.audio); $('sM').textContent = stats.meta + ' bytes';
+  $('sC').textContent = stats.chunks; $('sS').textContent = stats.split + ' 次（照樣拼得回來）';
+  $('sV').textContent = stats.bad ? `✗ 有 ${stats.bad} 個 byte 不一樣` : '✓ 完全一樣，沒有多也沒有少';
+}
+connect(); draw();
+</script>
+</body>
+</html>

@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>用人眼色差幫顏色取名字（CIEDE2000）</title>
+<style>
+  body{margin:0;background:#f4f4f6;color:#1c1c22;font:15px/1.6 system-ui,sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding:26px 18px}
+  h1{font-size:21px;margin:0 0 4px}
+  small{color:#666}
+  .card{background:#fff;border-radius:14px;padding:16px;margin:14px 0;box-shadow:0 1px 4px #0001}
+  .trio{display:grid;grid-template-columns:repeat(3,1fr);border-radius:12px;overflow:hidden}
+  .trio div{padding:16px 12px;min-height:104px;box-sizing:border-box}
+  .trio b{display:block;font-size:19px;line-height:1.3}
+  .trio span{font-size:13px;opacity:.85}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
+  button,input{font:inherit}
+  button{background:#1c1c22;color:#fff;border:0;border-radius:8px;padding:6px 14px;cursor:pointer}
+  input[type=color]{width:56px;height:36px;padding:0;border:0;background:none}
+  .maps{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  canvas{width:100%;aspect-ratio:2/1;image-rendering:pixelated;border-radius:8px;cursor:crosshair;display:block}
+  .ok{color:#0a7d3c}.bad{color:#c22}
+  @media(max-width:560px){.maps{grid-template-columns:1fr}.trio b{font-size:16px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>用人眼色差幫顏色取名字</h1>
+  <small>從名單裡挑「看起來最像」的顏色名。直接比 RGB 數字常常挑錯，換成 CIEDE2000（照人眼敏感度算的色差）就合理很多。</small>
+
+  <div class="card">
+    <div class="trio">
+      <div id="me"></div><div id="rgb"></div><div id="de"></div>
+    </div>
+    <div class="row">
+      <input id="pick" type="color" value="#5a3d7a" aria-label="選顏色">
+      <button id="rand">隨機（空白鍵）</button>
+      <button id="diff">找一個兩種算法答案不同的</button>
+      <span id="msg"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="maps">
+      <div><canvas id="m1" width="180" height="90"></canvas><small>直接比 RGB：每塊是同一個名字的地盤</small></div>
+      <div><canvas id="m2" width="180" height="90"></canvas><small>CIEDE2000：點地圖可以選顏色</small></div>
+    </div>
+  </div>
+
+  <div class="card"><b>公式自我檢查</b>（用公開的 CIEDE2000 標準測試數據）<div id="test"></div></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+/* ───────── 色彩換算 ───────── */
+const toLin = c => (c /= 255) <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+function rgbToLab([r, g, b]) {
+  r = toLin(r); g = toLin(g); b = toLin(b);
+  const f = t => t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116;
+  const x = f((.4124564 * r + .3575761 * g + .1804375 * b) / .95047);
+  const y = f(.2126729 * r + .7151522 * g + .072175 * b);
+  const z = f((.0193339 * r + .119192 * g + .9503041 * b) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+/* ───────── CIEDE2000：0＝一樣，約 1＝剛好看得出差別 ───────── */
+const RAD = Math.PI / 180, P7 = 25 ** 7;
+function deltaE00([L1, a1, b1], [L2, a2, b2]) {
+  const cAvg7 = ((Math.hypot(a1, b1) + Math.hypot(a2, b2)) / 2) ** 7;
+  const G = 1 + .5 * (1 - Math.sqrt(cAvg7 / (cAvg7 + P7)));      // 低彩度時把 a 軸拉開，灰色才分得準
+  a1 *= G; a2 *= G;
+  const C1 = Math.hypot(a1, b1), C2 = Math.hypot(a2, b2);
+  const hue = (a, b) => a || b ? (Math.atan2(b, a) / RAD + 360) % 360 : 0;
+  const h1 = hue(a1, b1), h2 = hue(a2, b2);
+  let dh = 0, H = h1 + h2;
+  if (C1 * C2) {                                                 // 色相是圓的，要走短的那邊
+    dh = h2 - h1;
+    if (dh > 180) dh -= 360; else if (dh < -180) dh += 360;
+    H = Math.abs(h1 - h2) <= 180 ? H / 2 : (H < 360 ? H + 360 : H - 360) / 2;
+  }
+  const L = (L1 + L2) / 2, C = (C1 + C2) / 2, C7 = C ** 7;
+  const T = 1 - .17 * Math.cos((H - 30) * RAD) + .24 * Math.cos(2 * H * RAD)
+          + .32 * Math.cos((3 * H + 6) * RAD) - .2 * Math.cos((4 * H - 63) * RAD);
+  const dL = (L2 - L1) / (1 + .015 * (L - 50) ** 2 / Math.sqrt(20 + (L - 50) ** 2));
+  const dC = (C2 - C1) / (1 + .045 * C);
+  const dH = 2 * Math.sqrt(C1 * C2) * Math.sin(dh / 2 * RAD) / (1 + .015 * C * T);
+  const Rt = -2 * Math.sqrt(C7 / (C7 + P7)) * Math.sin(60 * Math.exp(-(((H - 275) / 25) ** 2)) * RAD);  // 藍色區修正
+  return Math.sqrt(dL * dL + dC * dC + dH * dH + Rt * dC * dH);
+}
+
+/* ───────── 名單：CSS 標準顏色（色碼讓瀏覽器自己換算），中文名自己取 ───────── */
+const NAMES = `black 黑|white 白|gray 灰|silver 銀灰|gainsboro 淺灰|dimgray 暗灰|slategray 石板灰|darkslategray 墨綠灰
+red 正紅|darkred 暗紅|firebrick 磚紅|crimson 緋紅|indianred 印度紅|lightcoral 淺珊瑚|salmon 鮭魚紅|lightsalmon 淺鮭紅|tomato 番茄紅|coral 珊瑚|orangered 橘紅
+orange 橘|darkorange 深橘|gold 金|goldenrod 秋麒麟金|darkgoldenrod 暗金|khaki 卡其|darkkhaki 深卡其|yellow 黃|lightyellow 淡黃|lemonchiffon 檸檬綢
+pink 粉紅|hotpink 亮粉紅|deeppink 深粉紅|palevioletred 蒼紫紅|mediumvioletred 紫紅|mistyrose 霧玫瑰|rosybrown 玫瑰褐
+brown 褐|maroon 栗紅|sienna 赭|saddlebrown 馬鞍棕|chocolate 巧克力|peru 秘魯棕|sandybrown 沙棕|burlywood 原木|tan 棕褐|wheat 小麥|bisque 陶坯|peachpuff 蜜桃|beige 米|linen 亞麻|ivory 象牙
+green 綠|darkgreen 深綠|forestgreen 森林綠|seagreen 海綠|mediumseagreen 中海綠|darkseagreen 灰海綠|limegreen 萊姆綠|lime 螢光綠|lawngreen 草坪綠|greenyellow 黃綠螢光|yellowgreen 黃綠|olivedrab 橄欖軍綠|olive 橄欖|darkolivegreen 深橄欖|palegreen 蒼綠|springgreen 春綠|honeydew 蜜瓜
+teal 藍綠|darkcyan 深青|lightseagreen 淺海綠|cyan 青|turquoise 綠松石|paleturquoise 淡綠松石|mediumaquamarine 海藍寶|aquamarine 碧藍|cadetblue 軍校藍|lightcyan 淡青
+blue 正藍|navy 海軍藍|mediumblue 中藍|midnightblue 午夜藍|royalblue 皇家藍|dodgerblue 道奇藍|deepskyblue 深天藍|skyblue 天藍|lightblue 淺藍|powderblue 粉藍|steelblue 鋼藍|lightsteelblue 淺鋼藍|cornflowerblue 矢車菊藍|aliceblue 愛麗絲藍
+purple 紫|indigo 靛|rebeccapurple 貝卡紫|darkviolet 深紫羅蘭|blueviolet 藍紫|darkorchid 深蘭花紫|mediumorchid 蘭花紫|orchid 淡蘭紫|violet 紫羅蘭|plum 李子|thistle 薊|lavender 薰衣草|mediumpurple 中紫|slateblue 板岩藍|darkslateblue 暗板岩藍|magenta 洋紅|darkmagenta 深洋紅`
+  .split(/[|\n]/).map(s => s.split(' '));
+const probe = document.createElement('canvas').getContext('2d');
+const hexToRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const toHex = c => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+const LIST = NAMES.map(([css, zh]) => {
+  probe.fillStyle = css;
+  const rgb = hexToRgb(probe.fillStyle);
+  return { zh, css, rgb, lab: rgbToLab(rgb) };     // Lab 先算好，查的時候只剩比大小
+});
+
+const rgbDist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+function nearest(score) {
+  let best = null, d = Infinity;
+  for (const c of LIST) { const s = score(c); if (s < d) { d = s; best = c; } }
+  return { c: best, d };
+}
+const byRgb = rgb => nearest(c => rgbDist(rgb, c.rgb));
+const byDe = lab => nearest(c => deltaE00(lab, c.lab));
+
+/* ───────── 畫面 ───────── */
+const ink = lab => lab[0] > 60 ? '#111' : '#fff';
+const close = d => d < 1 ? '幾乎一樣' : d < 5 ? '很接近' : d < 12 ? '有點像' : '差滿多的';
+function paint(el, rgb, lab, title, sub) {
+  el.style.background = toHex(rgb); el.style.color = ink(lab);
+  el.innerHTML = `<span>${sub[0]}</span><b>${title}</b><span>${sub[1]}</span>`;
+}
+function show(rgb) {
+  const lab = rgbToLab(rgb), a = byRgb(rgb), b = byDe(lab), da = deltaE00(lab, a.c.lab);
+  $('pick').value = toHex(rgb);
+  paint($('me'), rgb, lab, toHex(rgb).toUpperCase(), ['你的顏色', '']);
+  paint($('rgb'), a.c.rgb, a.c.lab, a.c.zh, ['直接比 RGB', `色差 ${da.toFixed(1)}，${close(da)}`]);
+  paint($('de'), b.c.rgb, b.c.lab, b.c.zh, ['CIEDE2000', `色差 ${b.d.toFixed(1)}，${close(b.d)}`]);
+  $('msg').textContent = a.c === b.c ? '兩種算法答案一樣' : '兩種算法答案不同，看哪個比較像左邊';
+}
+const random = () => [0, 0, 0].map(() => Math.random() * 256 | 0);
+$('pick').oninput = e => show(hexToRgb(e.target.value));
+$('rand').onclick = () => show(random());
+$('diff').onclick = () => {        // 試 300 個，挑差最多的
+  let best, gap = -1;
+  for (let i = 0; i < 300; i++) {
+    const c = random(), lab = rgbToLab(c), g = deltaE00(lab, byRgb(c).c.lab) - byDe(lab).d;
+    if (g > gap) { gap = g; best = c; }
+  }
+  show(best);
+};
+addEventListener('keydown', e => { if (e.code === 'Space' && !/BUTTON|INPUT/.test(e.target.tagName)) { e.preventDefault(); show(random()); } });
+
+function hsl(h, s, l) {
+  const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  return [0, 8, 4].map(n => 255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+}
+const W = 180, HH = 90, at = (x, y) => hsl(x / W * 360, .62, 1 - (y + .5) / HH);
+function drawMaps() {              // 一次算幾列，不卡畫面
+  const g1 = $('m1').getContext('2d'), g2 = $('m2').getContext('2d');
+  let y = 0;
+  (function rows() {
+    const end = performance.now() + 10;
+    while (y < HH && performance.now() < end) {
+      for (let x = 0; x < W; x++) {
+        const c = at(x, y);
+        g1.fillStyle = byRgb(c).c.css; g1.fillRect(x, y, 1, 1);
+        g2.fillStyle = byDe(rgbToLab(c)).c.css; g2.fillRect(x, y, 1, 1);
+      }
+      y++;
+    }
+    if (y < HH) requestAnimationFrame(rows); else document.body.dataset.maps = 'done';
+  })();
+}
+for (const id of ['m1', 'm2']) $(id).onclick = e => {
+  const r = e.target.getBoundingClientRect();
+  show(at((e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * HH).map(Math.round));
+};
+
+const CASES = [
+  [[50, 2.6772, -79.7751], [50, 0, -82.7485], 2.0425],
+  [[50, 0, 0], [50, -1, 2], 2.3669],
+  [[50, 2.49, -.001], [50, -2.49, .0009], 7.1792],
+  [[50, 2.5, 0], [50, 0, -2.5], 4.3065],
+  [[50, 2.5, 0], [73, 25, -18], 27.1492],
+  [[60.2574, -34.0099, 36.2677], [60.4626, -34.1751, 39.4387], 1.2644],
+  [[2.0776, .0795, -1.135], [.9033, -.0636, -.5514], .9082]
+];
+const pass = CASES.filter(([a, b, want]) => Math.abs(deltaE00(a, b) - want) < 1e-4).length;
+$('test').innerHTML = `<span class="${pass === CASES.length ? 'ok' : 'bad'}">${pass} / ${CASES.length} 組相符（誤差小於 0.0001）</span>`;
+show(hexToRgb('#5a3d7a')); drawMaps();
+</script>
+</body>
+</html>

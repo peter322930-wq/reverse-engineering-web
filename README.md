@@ -38,6 +38,8 @@
 | [里程表數字滾輪](techniques/odometer-digit-roll/) | UI／數字動畫 | pitch.com | 2026-12-29 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/odometer-digit-roll/demo.html) |
 | [遮罩預先烤進圖片＋全影格預跑](techniques/mask-bake-prewarm/) | 效能／Canvas 2D | discord.com | 2026-12-30 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/mask-bake-prewarm/demo.html) |
 | [iframe 小程式的系統混音器](techniques/iframe-audio-mixer/) | 音訊／iframe 架構 | windows93.net | 2026-12-30 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/iframe-audio-mixer/demo.html) |
+| [從音樂串流裡即時讀歌名](techniques/icy-title-sync/) | 音訊／串流解析 | poolsuite.net | 2026-12-31 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/icy-title-sync/demo.html) |
+| [用人眼色差幫顏色取名字](techniques/perceptual-color-naming/) | 色彩／演算法 | coolors.co | 2026-12-31 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/perceptual-color-naming/demo.html) |
 
 ## 已拆網站
 
@@ -64,6 +66,8 @@
 | pitch.com | 1 | [sites/pitch.com.md](sites/pitch.com.md) |
 | discord.com | 1 | [sites/discord.com.md](sites/discord.com.md) |
 | windows93.net | 1 | [sites/windows93.net.md](sites/windows93.net.md) |
+| poolsuite.net | 1 | [sites/poolsuite.net.md](sites/poolsuite.net.md) |
+| coolors.co | 1 | [sites/coolors.co.md](sites/coolors.co.md) |
 
 ## 原則
 
