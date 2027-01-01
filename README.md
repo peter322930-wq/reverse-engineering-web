@@ -40,6 +40,9 @@
 | [iframe 小程式的系統混音器](techniques/iframe-audio-mixer/) | 音訊／iframe 架構 | windows93.net | 2026-12-30 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/iframe-audio-mixer/demo.html) |
 | [從音樂串流裡即時讀歌名](techniques/icy-title-sync/) | 音訊／串流解析 | poolsuite.net | 2026-12-31 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/icy-title-sync/demo.html) |
 | [用人眼色差幫顏色取名字](techniques/perceptual-color-naming/) | 色彩／演算法 | coolors.co | 2026-12-31 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/perceptual-color-naming/demo.html) |
+| [表面編號描線](techniques/surface-id-outline/) | WebGL／後製特效 | messenger.abeto.co | 2027-01-01 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/surface-id-outline/demo.html) |
+| [小星球走路](techniques/tiny-planet-walk/) | 遊戲系統／3D 數學 | messenger.abeto.co | 2027-01-01 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/tiny-planet-walk/demo.html) |
+| [對話泡泡貼合文字](techniques/bubble-shrink-wrap/) | CSS／UI | codepen.io | 2027-01-01 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/bubble-shrink-wrap/demo.html) |
 
 ## 已拆網站
 
@@ -68,6 +71,8 @@
 | windows93.net | 1 | [sites/windows93.net.md](sites/windows93.net.md) |
 | poolsuite.net | 1 | [sites/poolsuite.net.md](sites/poolsuite.net.md) |
 | coolors.co | 1 | [sites/coolors.co.md](sites/coolors.co.md) |
+| messenger.abeto.co | 2 | [sites/messenger.abeto.co.md](sites/messenger.abeto.co.md) |
+| codepen.io | 1 | [sites/codepen.io.md](sites/codepen.io.md) |
 
 ## 原則
 

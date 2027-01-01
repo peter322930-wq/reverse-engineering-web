@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>對話泡泡貼合文字（bubble shrink-wrap）</title>
+<style>
+  body{margin:0;background:#14181c;color:#e8ecef;font:16px/1.6 system-ui,sans-serif}
+  .wrap{max-width:980px;margin:0 auto;padding:24px 18px 48px}
+  h1{font-size:22px;margin:0 0 4px}
+  .lead{color:#aab4bc;margin:0 0 16px;max-width:62ch}
+  .bar{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;margin-bottom:16px}
+  button{font:inherit;color:inherit;background:#26303a;border:1px solid #465563;border-radius:8px;padding:5px 12px;cursor:pointer}
+  input[type=range]{width:220px;max-width:60vw;vertical-align:middle}
+  :focus-visible{outline:2px solid #7cc4a4;outline-offset:2px}
+  .cols{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
+  section{min-width:0}
+  h2{font-size:15px;margin:0 0 2px}
+  .waste{font-size:13px;color:#aab4bc;margin:0 0 8px;font-variant-numeric:tabular-nums}
+  .chat{width:var(--w,290px);max-width:100%;box-sizing:border-box;background:#1c2329;border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px;isolation:isolate}
+
+  /* ── 一般寫法：寬度 fit-content。一旦換行，泡泡就撐到最大寬度 ── */
+  .b{width:fit-content;max-width:92%;box-sizing:border-box;padding:8px 13px;border-radius:14px;background:#2f6b56;overflow-wrap:break-word;text-wrap:balance}
+  .b.me{align-self:flex-end;background:#4a5a8a}
+
+  /* ── CSS 錨點版：真正的泡泡自己隱形，背景交給 ::before，大小跟著「行內文字」走 ── */
+  @supports (width:anchor-size(width)) and (anchor-name:--t){
+    .anchor .b{position:relative;z-index:0;visibility:hidden}
+    .anchor .b>span{display:inline;anchor-name:--t;visibility:visible}
+    .anchor .b::before{content:"";visibility:visible;position:absolute;z-index:-1;inset:-24px;
+      position-anchor:--t;place-self:anchor-center;
+      width:anchor-size(width);height:anchor-size(height);
+      box-sizing:content-box;padding:inherit;background:inherit;border-radius:inherit}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>對話泡泡貼合文字</h1>
+  <p class="lead">文字一換行，泡泡右邊就會多出一塊空白，因為瀏覽器把寬度算成「能用的最大寬」。拉動聊天室寬度，比較三種做法剩下多少空白。CSS 錨點版的右側泡泡（第 4 則）縮小後會離開右邊緣，這是它的限制，靠右的泡泡請用 JS 版。</p>
+  <div class="bar">
+    <label>聊天室寬度 <input type="range" id="w" min="200" max="420" value="290"> <span id="wv">290</span> px</label>
+    <button id="type">逐字打出一則</button>
+  </div>
+  <div class="cols">
+    <section><h2>一般寫法</h2><p class="waste" data-for="plain"></p><div class="chat plain"></div></section>
+    <section><h2>CSS 錨點</h2><p class="waste" data-for="anchor"></p><div class="chat anchor"></div></section>
+    <section><h2>JS 量文字</h2><p class="waste" data-for="js"></p><div class="chat js"></div></section>
+  </div>
+</div>
+<script>
+const lines=[
+  ['','歡迎回來！你離開的這三天，村子裡的麥田長高了不少。'],
+  ['me','真的假的'],
+  ['','鐵匠說你訂的那把劍打好了，記得帶八顆鑽石去找他拿。'],
+  ['me','我身上只剩五顆，可以先欠著嗎？'],
+  ['','The blacksmith says absolutely not, bring diamonds.'],
+];
+const chats=[...document.querySelectorAll('.chat')];
+function bubble(chat,who,text){const d=document.createElement('div'),s=document.createElement('span');d.className='b '+who;s.textContent=text;d.append(s);chat.append(d);return s}
+for(const c of chats)for(const[w,t]of lines)bubble(c,w,t);
+
+// JS 版：先放掉寬度讓它自然換行，再量文字真正佔多寬，寫回去
+const extra=b=>{const s=getComputedStyle(b);return parseFloat(s.paddingLeft)+parseFloat(s.paddingRight)};
+function fit(chat){
+  const bs=[...chat.children];
+  for(const b of bs)b.style.width='';                                       // 一次寫完
+  const ws=bs.map(b=>Math.ceil(b.firstChild.getBoundingClientRect().width+extra(b)+.5)); // 再一次讀完，只重排一次
+  bs.forEach((b,i)=>b.style.width=ws[i]+'px');
+}
+// 量「看得到的泡泡」比文字寬多少（扣掉內距）
+function waste(chat){
+  const anchored=chat.classList.contains('anchor');let sum=0;
+  for(const b of chat.children){const text=b.firstChild.getBoundingClientRect().width;
+    const shown=anchored&&getComputedStyle(b,'::before').content!=='none'?parseFloat(getComputedStyle(b,'::before').width):b.getBoundingClientRect().width-extra(b);
+    sum+=Math.max(0,shown-text)}
+  return sum;
+}
+function refresh(){
+  fit(chats[2]);
+  for(const c of chats){const k=c.classList[1];document.querySelector(`[data-for=${k}]`).textContent=`多餘空白合計 ${Math.round(waste(c))} px`}
+}
+const w=document.getElementById('w');
+w.addEventListener('input',()=>{document.getElementById('wv').textContent=w.value;document.documentElement.style.setProperty('--w',w.value+'px');refresh()});
+document.getElementById('type').addEventListener('click',e=>{
+  e.target.disabled=true;const text='外面下雨了，今晚先別出門。我煮了一鍋南瓜湯，想喝自己盛。',spans=chats.map(c=>bubble(c,'',''));let i=0;
+  const t=setInterval(()=>{i++;spans.forEach(s=>s.textContent=text.slice(0,i));refresh();if(i>=text.length){clearInterval(t);setTimeout(()=>{spans.forEach(s=>s.parentNode.remove());refresh();e.target.disabled=false},2500)}},60);
+});
+new ResizeObserver(refresh).observe(document.body);
+document.fonts?.ready.then(refresh);
+if(!CSS.supports('width:anchor-size(width)'))chats[1].previousElementSibling.previousElementSibling.textContent+='（這個瀏覽器不支援，退回一般寫法）';
+refresh();
+</script>
+</body>
+</html>

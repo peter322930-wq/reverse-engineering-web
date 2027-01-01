@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>表面編號描線（surface-id outline）</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#f6dfc3;color:#35263c;font:15px/1.55 system-ui,sans-serif}
+  canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+  #ui{position:fixed;left:14px;top:14px;width:min(290px,calc(100vw - 28px));box-sizing:border-box;background:#fffaf2;border:2px solid #35263c;border-radius:12px;padding:12px 14px}
+  h1{font-size:17px;margin:0 0 4px}
+  p{margin:0 0 8px;font-size:13px}
+  fieldset{border:0;padding:0;margin:0 0 6px}
+  legend{font-weight:700;font-size:13px;padding:0}
+  label{display:block;padding:2px 0;cursor:pointer}
+  select,input[type=range]{font:inherit;width:100%;box-sizing:border-box;color:inherit}
+  select{background:#fff;border:2px solid #35263c;border-radius:8px;padding:4px}
+  :focus-visible{outline:3px solid #b5524a;outline-offset:1px}
+  summary{cursor:pointer;font-weight:700}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="描線小星球，拖曳旋轉、滾輪縮放"></canvas>
+<div id="ui">
+  <h1>表面編號描線</h1>
+  <details open id="panel"><summary>設定</summary>
+  <p>拖曳轉動星球，滾輪縮放。關掉任一種線索，看哪些線會消失。</p>
+  <fieldset><legend>線從哪裡來</legend>
+    <label><input type="checkbox" id="on0" checked> 表面編號（門窗、路、海岸線）</label>
+    <label><input type="checkbox" id="on1" checked> 法線（牆角、屋脊）</label>
+    <label><input type="checkbox" id="on2" checked> 深度（疊在一起的木箱）</label>
+  </fieldset>
+  <label><input type="checkbox" id="brk" checked> 斷斷續續的手繪線</label>
+  <label>線粗細 <input type="range" id="thick" min="1" max="4" step="1" value="1"></label>
+  <label>看哪一張圖
+    <select id="view"><option value="0">成品</option><option value="1">只看線</option><option value="2">表面編號</option><option value="3">法線</option><option value="4">深度</option></select></label>
+  </details>
+</div>
+<script>
+// ───── 向量與矩陣（欄優先） ─────
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]], sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s], dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const len=a=>Math.hypot(a[0],a[1],a[2]), norm=a=>mul(a,1/(len(a)||1));
+const tangent=(v,up)=>norm(sub(v,mul(up,dot(v,up))));          // 把 v 壓到跟 up 垂直的平面上
+const rotAround=(v,k,a)=>add(add(mul(v,Math.cos(a)),mul(cross(k,v),Math.sin(a))),mul(k,dot(k,v)*(1-Math.cos(a))));
+const basis=(r,u,b,p)=>[...r,0,...u,0,...b,0,...p,1];
+function perspective(fov,asp,n,f){const t=1/Math.tan(fov/2);return[t/asp,0,0,0,0,t,0,0,0,0,(f+n)/(n-f),-1,0,0,2*f*n/(n-f),0]}
+function lookAt(eye,target,up){const b=norm(sub(eye,target)),r=norm(cross(up,b)),u=cross(b,r);
+  return[r[0],u[0],b[0],0,r[1],u[1],b[1],0,r[2],u[2],b[2],0,-dot(r,eye),-dot(u,eye),-dot(b,eye),1]}
+
+// ───── 小星球場景：全部烤成一個頂點緩衝 ─────
+const R=10;
+let seed=20270101;const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296};
+// 地形雜訊：JS（擺東西避開水）和 shader（逐像素上色）用同一條公式
+const terrain=p=>Math.sin(3.1*p[0]+1.7)*Math.cos(2.7*p[1]+.4)+.7*Math.sin(2.3*p[2]+2.1*p[1])+.35*Math.sin(5.2*p[0]-4.1*p[2]);
+const KIND={SOLID:0,LEAF:1,GROUND:2};
+class Mesh{
+  constructor(){this.v=[];this.ids=0}
+  newId(){this.ids++;return((this.ids*37)%251+4)/255}          // 8 位元也分得開、相鄰編號差很多
+  tri(a,b,c,col,id,kind=0,nrm=null){
+    const n=norm(cross(sub(b,a),sub(c,a)));
+    [a,b,c].forEach((p,i)=>this.v.push(...p,...(nrm?nrm[i]:n),...col,id,kind));
+  }
+  quad(a,b,c,d,col,id){this.tri(a,b,c,col,id);this.tri(a,c,d,col,id)}
+  box(T,x0,x1,y0,y1,z0,z1,col,id){
+    const p=(x,y,z)=>T([x,y,z]);
+    this.quad(p(x0,y0,z1),p(x1,y0,z1),p(x1,y1,z1),p(x0,y1,z1),col,id);
+    this.quad(p(x1,y0,z0),p(x0,y0,z0),p(x0,y1,z0),p(x1,y1,z0),col,id);
+    this.quad(p(x1,y0,z1),p(x1,y0,z0),p(x1,y1,z0),p(x1,y1,z1),col,id);
+    this.quad(p(x0,y0,z0),p(x0,y0,z1),p(x0,y1,z1),p(x0,y1,z0),col,id);
+    this.quad(p(x0,y1,z1),p(x1,y1,z1),p(x1,y1,z0),p(x0,y1,z0),col,id);
+  }
+  blob(c,r,col,id,up){                                          // 樹葉：凹凸的球，法線用「從中心往外」
+    const P=(i,j)=>{const a=i/10*Math.PI*2,b=j/7*Math.PI,d=[Math.sin(b)*Math.cos(a),Math.cos(b),Math.sin(b)*Math.sin(a)];
+      const k=r*(1+.13*Math.sin(d[0]*7+c[0]*3)*Math.sin(d[1]*6+c[1])*Math.sin(d[2]*7+c[2]*2));return[add(c,mul(d,k)),d]};
+    for(let i=0;i<10;i++)for(let j=0;j<7;j++){const[a,na]=P(i,j),[b,nb]=P(i,j+1),[e,ne]=P(i+1,j+1),[f,nf]=P(i+1,j);
+      this.tri(a,e,b,col,id,KIND.LEAF,[na,ne,nb]);this.tri(a,f,e,col,id,KIND.LEAF,[na,nf,ne])}
+  }
+}
+const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255);
+const obstacles=[];                                              // {p:單位向量, r:半徑}
+function placer(u,yaw){                                          // 星球表面某點的區域座標：y 朝外
+  const t=tangent(Math.abs(u[1])>.9?[1,0,0]:[0,1,0],u),z=rotAround(t,u,yaw),x=cross(u,z),o=mul(u,R-.04);
+  return([a,b,c])=>add(o,add(add(mul(x,a),mul(u,b)),mul(z,c)));
+}
+function buildPlanet(){
+  const m=new Mesh();
+  (function ground(){const N=40,f=(a,b,c)=>m.tri(mul(a,R),mul(b,R),mul(c,R),[1,1,1],0,KIND.GROUND,[a,b,c]);
+    for(let ax=0;ax<3;ax++)for(const s of[-1,1])for(let i=0;i<N;i++)for(let j=0;j<N;j++){
+      const P=(i,j)=>{const q=[0,0,0];q[ax]=s;q[(ax+1)%3]=Math.tan((i/N*2-1)*Math.PI/4)*s;q[(ax+2)%3]=Math.tan((j/N*2-1)*Math.PI/4);return norm(q)};
+      const a=P(i,j),b=P(i+1,j),c=P(i+1,j+1),d=P(i,j+1);f(a,b,c);f(a,c,d)}})();
+  const free=(u,r,shore)=>Math.abs(u[0])>.06+r/R&&terrain(u)>shore&&obstacles.every(o=>len(sub(o.p,u))*R>o.r+r+.15);
+  const dir=()=>{const z=rnd()*2-1,a=rnd()*6.2832,s=Math.sqrt(1-z*z);return[s*Math.cos(a),z,s*Math.sin(a)]};
+  const walls=['#f4e6cf','#e8b9a0','#cfd8c4','#e9d08f','#d9c4d8'].map(hex),roofs=['#b5524a','#4f6d7a','#8a5a83','#c77f3f'].map(hex);
+  for(let t=0,n=0;t<900&&n<34;t++){const u=dir();if(!free(u,1.05,-.15))continue;n++;obstacles.push({p:u,r:1.05});
+    const T=placer(u,rnd()*6.28),w=.55+rnd()*.25,d=.5+rnd()*.25,h=.8+rnd()*.9,W=walls[n%5],C=roofs[n%4];
+    const wall=m.newId(),roof=m.newId();m.box(T,-w,w,0,h,-d,d,W,wall);
+    const e=.12,p=(x,y,z)=>T([x,y,z]),top=h+.5;                  // 斜屋頂
+    m.quad(p(-w-e,h-.06,d+e),p(w+e,h-.06,d+e),p(w+e,top,0),p(-w-e,top,0),C,roof);
+    m.quad(p(w+e,h-.06,-d-e),p(-w-e,h-.06,-d-e),p(-w-e,top,0),p(w+e,top,0),C,roof);
+    m.tri(p(w,h,d),p(w,h,-d),p(w,top-.06,0),W,wall);m.tri(p(-w,h,-d),p(-w,h,d),p(-w,top-.06,0),W,wall);
+    const pane=(x,y,a,b,z,col)=>{const i=m.newId(),s=Math.sign(z);  // 門窗跟牆同一個平面，只有編號不同
+      m.quad(p(x-a*s,y,z),p(x+a*s,y,z),p(x+a*s,y+b,z),p(x-a*s,y+b,z),col,i)};
+    pane(-w*.45,.02,.15,.52,d+.004,hex('#6b4b3e'));pane(w*.4,.3,.17,.3,d+.004,hex('#9fc7cf'));
+    pane(0,.35,.2,.3,-d-.004,hex('#9fc7cf'));if(h>1.25)pane(0,.95,.17,.26,d+.004,hex('#9fc7cf'));
+  }
+  const crateId=m.newId();                                       // 所有木箱共用一個編號：彼此重疊時只有深度分得出來
+  for(let t=0,n=0;t<500&&n<12;t++){const u=dir();if(!free(u,.5,-.2))continue;n++;obstacles.push({p:u,r:.5});
+    const T=placer(u,rnd()*6.28),c=hex('#c99a5b');m.box(T,-.42,-.02,0,.4,-.2,.2,c,crateId);m.box(T,.04,.44,0,.4,-.34,.06,c,crateId);m.box(T,-.2,.16,.4,.76,-.2,.16,c,crateId)}
+  const leaf=['#5d9b62','#7fb069','#4a8a74','#d98f5c'].map(hex);
+  for(let t=0,n=0;t<1500&&n<80;t++){const u=dir(),r=.45+rnd()*.3;if(!free(u,r*.6,-.28))continue;n++;obstacles.push({p:u,r:.22});
+    const T=placer(u,0),h=.5+rnd()*.5;m.box(T,-.06,.06,0,h,-.06,.06,hex('#6b4b3e'),m.newId());
+    const c=leaf[n%7==0?3:n%3];m.blob(T([0,h+r*.6,0]),r,c,m.newId());if(rnd()>.5)m.blob(T([r*.7,h+r*.2,r*.3]),r*.6,c,m.newId())}
+  return m;
+}
+
+// ───── 繪圖：第一趟同時輸出「顏色＋表面編號」和「資訊」，第二趟描線 ─────
+const VS=`#version 300 es
+layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec3 aC;layout(location=3) in vec2 aI;
+uniform mat4 uM,uV,uP;out vec3 vL,vW,vN,vC;out float vZ;flat out vec2 vI;
+void main(){vL=aP;vec4 w=uM*vec4(aP,1.);vW=w.xyz;vN=mat3(uM)*aN;vC=aC;vI=aI;vec4 v=uV*w;vZ=-v.z;gl_Position=uP*v;}`;
+const FS=`#version 300 es
+precision highp float;
+in vec3 vL,vW,vN,vC;in float vZ;flat in vec2 vI;
+layout(location=0) out vec4 oColor;layout(location=1) out vec4 oInfo;
+uniform mat4 uV;uniform vec3 uL;uniform vec4 uBlob;uniform float uT,uBreak;
+vec2 octa(vec3 n){n/=abs(n.x)+abs(n.y)+abs(n.z);
+  return n.z>=0.?n.xy:(1.-abs(n.yx))*vec2(n.x>=0.?1.:-1.,n.y>=0.?1.:-1.);}
+float waves(vec3 p){return .5+.5*(sin(p.x+1.3*sin(p.y*1.7))*.5+sin(p.y*1.3+1.1*sin(p.z*1.4))*.3+sin(p.z*1.6+p.x*.7)*.2);}
+float terrain(vec3 p){return sin(3.1*p.x+1.7)*cos(2.7*p.y+.4)+.7*sin(2.3*p.z+2.1*p.y)+.35*sin(5.2*p.x-4.1*p.z);}
+void main(){
+  vec3 n=normalize(vN),c=vC;float id=vI.x;
+  float ink=1.;
+  if(vI.y>1.5){                                   // 地面：同一顆球，逐像素決定顏色和編號
+    vec3 u=normalize(vL);float t=terrain(u)+.012*sin(u.y*40.+uT*1.5)+.012*sin(u.z*34.-uT);
+    float path=abs(u.x)-.045-.004*sin(u.y*30.)-.004*sin(u.z*27.);
+    if(path<0.){c=vec3(.93,.84,.68);id=.99;}
+    else if(t>-.33){c=vec3(.66,.78,.52);id=.97;if(t>.75){c=vec3(.57,.72,.48);id=.95;}}
+    else if(t>-.46){c=vec3(.95,.86,.66);id=.93;}
+    else if(t>-.62){c=vec3(.55,.79,.80);id=.91;}
+    else{c=vec3(.42,.68,.74);id=.89;}
+    float d=length(vW-uBlob.xyz);if(d<uBlob.w)c*=.68;
+  }
+  if(uBreak>.5)ink=vI.y>.5&&vI.y<1.5?step(waves(vL*7.),.52):step(waves(vL*4.5+id*9.),.80);
+  float lit=smoothstep(.0,.015,dot(n,uL)+.02);
+  oColor=vec4(c*mix(vec3(.60,.58,.74),vec3(1),lit),id);   // 透明度欄位不是透明度，是表面編號
+  vec3 vn=mat3(uV)*n;
+  oInfo=vec4(1./vZ, (vI.y>.5&&vI.y<1.5)?vec2(0):octa(vn), ink); // 1/深度、法線、這裡准不准畫線
+}`;
+const VS2=`#version 300 es
+void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.-1.,0,1);}`;
+const FS2=`#version 300 es
+precision highp float;
+uniform sampler2D tC,tI;uniform vec3 uOn,uInkColor,uBg;uniform vec2 uFade;uniform float uThick;uniform int uView;out vec4 o;
+vec3 deocta(vec2 f){vec3 n=vec3(f,1.-abs(f.x)-abs(f.y));float t=max(-n.z,0.);n.x+=n.x>=0.?-t:t;n.y+=n.y>=0.?-t:t;return normalize(n);}
+vec3 hue(float h){return .55+.45*cos(6.2832*(h*7.13+vec3(0,.33,.67)));}
+void main(){
+  ivec2 p=ivec2(gl_FragCoord.xy),m=textureSize(tC,0)-1;int k=max(1,int(uThick+.5));
+  ivec2 D[4]=ivec2[4](ivec2(-k,0),ivec2(k,0),ivec2(0,-k),ivec2(0,k));
+  vec4 C=texelFetch(tC,p,0),I=texelFetch(tI,p,0);
+  float id[4],iz[4];vec3 nn[4];float near=I.r,ink=I.a;
+  for(int i=0;i<4;i++){ivec2 q=clamp(p+D[i],ivec2(0),m);id[i]=texelFetch(tC,q,0).a;vec4 s=texelFetch(tI,q,0);
+    iz[i]=s.r;nn[i]=deocta(s.gb);if(s.r>near){near=s.r;ink=s.a;}}   // 線歸「比較近的那一面」管
+  // 1. 編號：左右不同或上下不同
+  float a=step(.002,max(abs(id[0]-id[1]),abs(id[2]-id[3])));
+  // 2. 法線：左右（上下）夾角夠大
+  float b=smoothstep(.35,.55,max(distance(nn[0],nn[1]),distance(nn[2],nn[3])));
+  // 3. 深度：1/z 在平面上是線性的，二次差分剛好是 0，斜看的地板不會誤判
+  float lap=max(abs(iz[0]+iz[1]-2.*I.r),abs(iz[2]+iz[3]-2.*I.r));
+  float c=smoothstep(.012,.03,lap/max(near,1e-4));
+  float line=clamp(max(a*uOn.x,max(b*uOn.y,c*uOn.z)),0.,1.)*ink;
+  line*=1.-smoothstep(uFade.x,uFade.y,1./max(near,1e-4));
+  vec3 base=I.r>0.?C.rgb:uBg;
+  if(uView==1)base=vec3(.97,.94,.88);
+  if(uView==2){base=I.r>0.?hue(C.a):vec3(.1);line=0.;}
+  if(uView==3){base=I.r>0.?deocta(I.gb)*.5+.5:vec3(.1);line=0.;}
+  if(uView==4){base=vec3(clamp(I.r*uFade.x*.42,0.,1.));line=0.;}
+  o=vec4(mix(base,uInkColor,line),1);
+}`;
+function createRenderer(canvas){
+  const gl=canvas.getContext('webgl2',{antialias:false,alpha:false});
+  if(!gl||!(gl.getExtension('EXT_color_buffer_float')||gl.getExtension('EXT_color_buffer_half_float')))return null;
+  const prog=(v,f)=>{const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);
+      if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(p,h)}gl.linkProgram(p);
+    const u={};for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++){const n=gl.getActiveUniform(p,i).name;u[n]=gl.getUniformLocation(p,n)}return{p,u}};
+  const A=prog(VS,FS),B=prog(VS2,FS2),empty=gl.createVertexArray();
+  const tex=()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);for(const k of[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.NEAREST);
+    for(const k of[gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE);return t};
+  const tC=tex(),tI=tex(),rb=gl.createRenderbuffer(),fb=gl.createFramebuffer();let w=0,h=0;
+  function resize(){
+    const s=Math.min(2,(devicePixelRatio||1)*1.6),W=Math.max(2,Math.round(canvas.clientWidth*s)),H=Math.max(2,Math.round(canvas.clientHeight*s)); // 畫大一點再縮，當反鋸齒
+    if(W===w&&H===h)return;w=canvas.width=W;h=canvas.height=H;
+    gl.bindTexture(gl.TEXTURE_2D,tC);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+    gl.bindTexture(gl.TEXTURE_2D,tI);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,w,h,0,gl.RGBA,gl.HALF_FLOAT,null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER,rb);gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,w,h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tC,0);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,tI,0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,rb);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
+  }
+  return{
+    upload(mesh){const vao=gl.createVertexArray();gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mesh.v),gl.STATIC_DRAW);
+      [[3,0],[3,12],[3,24],[2,36]].forEach(([n,o],i)=>{gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,44,o)});return{vao,n:mesh.v.length/11}},
+    frame(draws,cam,opt){
+      resize();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.viewport(0,0,w,h);gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);
+      gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.clearBufferfv(gl.COLOR,1,[0,0,0,1]);gl.clearBufferfv(gl.DEPTH,0,[1]);
+      gl.useProgram(A.p);const u=A.u;gl.uniformMatrix4fv(u.uV,false,cam.view);gl.uniformMatrix4fv(u.uP,false,perspective(cam.fov,w/h,.1,90));
+      gl.uniform3fv(u.uL,cam.light);gl.uniform4fv(u.uBlob,opt.blob||[0,0,0,0]);gl.uniform1f(u.uT,opt.time);gl.uniform1f(u.uBreak,opt.broken?1:0);
+      for(const d of draws){gl.uniformMatrix4fv(u.uM,false,d.m);gl.bindVertexArray(d.g.vao);gl.drawArrays(gl.TRIANGLES,0,d.g.n)}
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.disable(gl.DEPTH_TEST);gl.useProgram(B.p);const q=B.u;
+      gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tC);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,tI);gl.uniform1i(q.tC,0);gl.uniform1i(q.tI,1);
+      gl.uniform3fv(q.uOn,opt.on||[1,1,1]);gl.uniform3fv(q.uInkColor,hex('#35263c'));gl.uniform3fv(q.uBg,hex('#f6dfc3'));gl.uniform2fv(q.uFade,opt.fade);
+      gl.uniform1f(q.uThick,(opt.thick||1)*Math.max(1,h/1000));gl.uniform1i(q.uView,opt.view||0);gl.bindVertexArray(empty);gl.drawArrays(gl.TRIANGLES,0,3);
+    }};
+}
+const I4=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1];
+// ───── 這一頁自己的部分 ─────
+const $=id=>document.getElementById(id),cv=$('c'),r=createRenderer(cv);
+if(!r)$('ui').innerHTML='<h1>這個瀏覽器不支援</h1><p>需要 WebGL2 和浮點數貼圖輸出。</p>';
+else{
+  if(innerWidth<700)$('panel').open=false;
+  const planet=r.upload(buildPlanet());
+  let yaw=.6,pitch=.35,dist=36,drag=null,spin=matchMedia('(prefers-reduced-motion:reduce)').matches?0:.1;
+  cv.addEventListener('pointerdown',e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId)});
+  cv.addEventListener('pointermove',e=>{if(!drag)return;const k=.0035*dist/24;yaw-=(e.clientX-drag[0])*k;pitch=Math.max(-1.45,Math.min(1.45,pitch+(e.clientY-drag[1])*k));drag=[e.clientX,e.clientY]});
+  for(const t of['pointerup','pointercancel'])cv.addEventListener(t,()=>drag=null);
+  cv.addEventListener('wheel',e=>{e.preventDefault();dist=Math.max(14,Math.min(44,dist*Math.exp(e.deltaY*.001)))},{passive:false});
+  let last=performance.now();
+  function tick(now){
+    const dt=Math.min(.05,(now-last)/1000);last=now;if(!drag)yaw+=spin*dt;
+    const d=[Math.cos(pitch)*Math.sin(yaw),Math.sin(pitch),Math.cos(pitch)*Math.cos(yaw)],portrait=innerWidth<innerHeight?1.7:1,eye=mul(d,dist*portrait);
+    const right=norm(cross([0,1,0],d)),up=cross(d,right);
+    r.frame([{g:planet,m:I4}],{view:lookAt(eye,[0,0,0],[0,1,0]),fov:.75,light:norm(add(add(mul(d,.7),mul(up,.6)),mul(right,.55)))},
+      {time:now/1000,on:[0,1,2].map(i=>$('on'+i).checked?1:0),broken:$('brk').checked,thick:+$('thick').value,view:+$('view').value,fade:[dist*portrait*1.1,dist*portrait*2]});
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>
