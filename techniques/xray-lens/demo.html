@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>X 光透視鏡頭</title>
+<style>
+  /* 關鍵：把半徑註冊成「長度」，瀏覽器才知道怎麼從 0px 慢慢變到 150px */
+  @property --r{syntax:"<length>";inherits:true;initial-value:0px}
+
+  body{margin:0;background:#efe9dc;color:#2b2a33;font:15px/1.65 system-ui,sans-serif}
+  .wrap{container-type:inline-size;max-width:clamp(320px,calc((100vh - 230px)*1.5),980px);margin:0 auto;padding:24px 18px 32px}
+  h1{font-size:22px;margin:0 0 2px}
+  p{margin:0 0 14px;color:#5d5a66}
+  .stage{
+    --x:50%;--y:50%;--r:0px;
+    position:relative;overflow:hidden;border-radius:16px;aspect-ratio:900/600;
+    touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:crosshair;
+    transition:--r .4s ease-in;
+  }
+  .stage[data-xray]{--r:clamp(56px,13cqw,125px);transition:--r .45s cubic-bezier(.2,.8,.2,1)}
+  .stage[data-xray][data-press]{--r:clamp(74px,17cqw,165px);transition-duration:.25s}
+  .stage svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .inside{pointer-events:none;
+    -webkit-mask-image:radial-gradient(circle at var(--x) var(--y),#000 calc(var(--r) - 1px),transparent var(--r));
+    mask-image:radial-gradient(circle at var(--x) var(--y),#000 calc(var(--r) - 1px),transparent var(--r))}
+  .ring{position:absolute;left:var(--x);top:var(--y);width:calc(var(--r)*2);height:calc(var(--r)*2);
+    transform:translate(-50%,-50%);border-radius:50%;box-shadow:inset 0 0 0 2px #dff6ff,0 6px 24px #0b1c3059;pointer-events:none}
+  .stage:focus-visible{outline:3px solid #2f6fd0;outline-offset:3px}
+
+  /* 對照組：半徑改走沒註冊的變數，大小就只能瞬間跳 */
+  .stage.plain{--q:0px;transition:--q .45s}
+  .stage.plain[data-xray]{--q:clamp(56px,13cqw,125px)}
+  .stage.plain[data-xray][data-press]{--q:clamp(74px,17cqw,165px)}
+  .stage.plain .inside{
+    -webkit-mask-image:radial-gradient(circle at var(--x) var(--y),#000 calc(var(--q) - 1px),transparent var(--q));
+    mask-image:radial-gradient(circle at var(--x) var(--y),#000 calc(var(--q) - 1px),transparent var(--q))}
+  .stage.plain .ring{width:calc(var(--q)*2);height:calc(var(--q)*2)}
+  @media (prefers-reduced-motion:reduce){.stage,.stage[data-xray],.stage[data-xray][data-press]{transition:none}}
+
+  .bar{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin-top:14px}
+  .bar b{font-variant-numeric:tabular-nums}
+  button{font:inherit;color:#fff;background:#2b2a33;border:0;border-radius:8px;padding:6px 14px;cursor:pointer}
+  button:focus-visible{outline:3px solid #2f6fd0;outline-offset:2px}
+  .secret{transition:opacity .3s}
+  .secret .mark{opacity:0}
+  .secret.got .mark{opacity:1}
+  #say{min-height:1.65em;color:#5d5a66}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>X 光透視鏡頭</h1>
+  <p>把游標移到塔上，按住會放大。塔裡藏了 5 樣東西，看到就點它。鍵盤可以用方向鍵移動、Enter 點選。</p>
+  <div class="stage" id="stage" tabindex="0" role="application" aria-label="石塔，移動鏡頭透視內部">
+    <svg id="outside" viewBox="0 0 900 600" aria-hidden="true"></svg>
+    <svg id="inside" class="inside" viewBox="0 0 900 600" aria-hidden="true"></svg>
+    <div class="ring"></div>
+  </div>
+  <div class="bar">
+    <span>找到 <b id="n">0</b>／5</span>
+    <button id="again">重來</button>
+    <label><input type="checkbox" id="plain"> 不註冊半徑變數（放大縮小會用跳的）</label>
+  </div>
+  <div id="say" role="status"></div>
+</div>
+
+<script>
+'use strict';
+/* ---------- 兩張圖共用同一組座標，所以疊起來永遠對齊 ---------- */
+const TOWER = { l: 310, r: 590, top: 150, bottom: 530 }, FLOORS = [245, 340, 435, 530];
+let seed = 7;
+const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+
+function drawOutside() {
+  let s = `<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8ec5d6"/><stop offset=".75" stop-color="#f6dfb6"/></linearGradient>
+  <linearGradient id="sh" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset=".45" stop-opacity="0"/><stop offset="1" stop-color="#1b1030" stop-opacity=".42"/></linearGradient></defs>
+  <rect width="900" height="600" fill="url(#sky)"/><circle cx="735" cy="120" r="42" fill="#fff3cf"/>
+  <path d="M0 420Q130 330 260 405Q380 455 510 385Q640 315 760 385Q830 425 900 395V600H0Z" fill="#8aa88b"/>
+  <path d="M0 480Q160 420 330 470T640 455T900 470V600H0Z" fill="#5f8765"/>`;
+  s += `<rect x="${TOWER.l}" y="${TOWER.top}" width="280" height="380" fill="#8f8a93"/>`;
+  for (let y = TOWER.top, k = 0; y < TOWER.bottom; y += 19, k++)
+    for (let x = TOWER.l - (k % 2) * 22; x < TOWER.r; x += 44) {
+      const a = Math.max(x, TOWER.l), b = Math.min(x + 42, TOWER.r), v = 138 + rnd() * 34 | 0;
+      if (b > a) s += `<rect x="${a}" y="${y + 1}" width="${b - a}" height="17" rx="3" fill="rgb(${v},${v - 5},${v + 5})"/>`;
+    }
+  s += `<rect x="${TOWER.l}" y="${TOWER.top}" width="280" height="380" fill="url(#sh)"/>`;
+  for (let i = 0; i < 7; i++) s += `<rect x="${292 + i * 47}" y="118" width="32" height="36" rx="3" fill="#79747f"/>`;
+  s += `<rect x="288" y="144" width="324" height="24" rx="4" fill="#6c6773"/><path d="M345 120L450 22L555 120Z" fill="#a8433d"/><path d="M450 22L555 120H450Z" fill="#7f2f33"/><path d="M450 24V2L486 11L450 20" fill="#f0b73f" stroke="#4b3a35" stroke-width="2"/>`;
+  for (const [x, y] of [[365, 205], [520, 205], [442, 300], [355, 385], [530, 385]])
+    s += `<path d="M${x - 15} ${y + 24}V${y - 4}A15 17 0 0 1 ${x + 15} ${y - 4}V${y + 24}Z" fill="#2d2a3b" stroke="#5f5a67" stroke-width="5"/>`;
+  s += `<path d="M415 530V470A35 38 0 0 1 485 470V530Z" fill="#6a4630" stroke="#5f5a67" stroke-width="7"/><path d="M438 438V530M462 438V530" stroke="#4d3222" stroke-width="2"/><circle cx="474" cy="488" r="4" fill="#e0b24d"/>`;
+  for (let i = 0; i < 46; i++) { const t = rnd(); s += `<circle cx="${(t < .7 ? 312 + rnd() * 34 : 560 + rnd() * 32).toFixed(0)}" cy="${(530 - rnd() * rnd() * 260).toFixed(0)}" r="${(6 + rnd() * 9).toFixed(1)}" fill="${rnd() < .5 ? '#3f6d48' : '#578657'}"/>`; }
+  for (const x of [90, 190, 700, 815]) s += `<rect x="${x - 6}" y="468" width="12" height="52" fill="#5a4031"/><path d="M${x} 360L${x + 42} 482H${x - 42}Z" fill="#2f5a48"/><path d="M${x} 360L${x + 42} 482H${x}Z" fill="#264b3f"/>`;
+  return s + `<path d="M0 525Q450 505 900 528V600H0Z" fill="#4a7152"/>`;
+}
+
+const SECRETS = [
+  { x: 372, y: 510, name: '樓梯下的寶箱', art: '<path d="M-20 14V-4A20 12 0 0 1 20 -4V14ZM-20 -1H20M-4 -5H4V5H-4Z"/>' },
+  { x: 548, y: 410, name: '牆後的骷髏', art: '<circle cy="-8" r="11"/><path d="M-5 3V9H5V3M0 9V24M-10 14H10M-7 24L0 19L7 24"/><circle cx="-4" cy="-9" r="2.5"/><circle cx="4" cy="-9" r="2.5"/>' },
+  { x: 350, y: 315, name: '忘記帶走的鑰匙', art: '<circle cx="-10" r="8"/><path d="M-2 0H20M13 0V8M19 0V7"/>' },
+  { x: 540, y: 222, name: '發光的藥水', art: '<path d="M-5 -18H5M-4 -18V-6L-14 12Q-15 18 -8 18H8Q15 18 14 12L4 -6V-18M-10 6H10"/>' },
+  { x: 450, y: 82, name: '閣樓的貓', art: '<path d="M-16 18Q-20 -4 -8 -6L-9 -17L-2 -11H4L11 -17L10 -4Q20 6 14 18ZM14 16Q28 14 24 2"/><path d="M-3 -4V-3M5 -4V-3"/>' },
+];
+function drawInside() {
+  let s = `<rect width="900" height="600" fill="#0d2440"/><g stroke="#1b3c62" stroke-width="1">`;
+  for (let x = 0; x <= 900; x += 25) s += `<path d="M${x} 0V600"/>`;
+  for (let y = 0; y <= 600; y += 25) s += `<path d="M0 ${y}H900"/>`;
+  s += `</g><g fill="none" stroke="#8fd0ee" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+  <path d="M310 530V150H590V530M330 530V168H570V530M288 144H612V168H288ZM345 120L450 22L555 120ZM0 525Q450 505 900 528" />`;
+  for (const y of FLOORS) s += `<path d="M330 ${y}H570M330 ${y - 6}H570"/>`;
+  // 每層一道樓梯，方向左右交替
+  FLOORS.forEach((y, i) => {
+    const up = i % 2 ? -1 : 1; let d = `M${450 - up * 50} ${y - 6}`;
+    for (let k = 0; k < 9; k++) d += `v-${(i ? 95 : 77) / 9}h${up * 11}`;
+    s += `<path d="${d}"/>`;
+  });
+  for (const [x, y] of [[365, 205], [520, 205], [442, 300], [355, 385], [530, 385]]) s += `<path stroke-dasharray="4 5" d="M${x - 15} ${y + 24}V${y - 4}A15 17 0 0 1 ${x + 15} ${y - 4}V${y + 24}Z"/>`;
+  for (const x of [90, 190, 700, 815]) s += `<path stroke-dasharray="4 5" d="M${x} 360L${x + 42} 482H${x - 42}ZM${x} 482V530M${x} 530L${x - 24} 566M${x} 530L${x + 22} 560M${x} 530V578"/>`;
+  s += `<path stroke="#5f93b5" d="M640 150V530M634 150H646M634 530H646"/></g><g fill="#8fd0ee" font-size="13" font-family="ui-monospace,monospace"><text x="652" y="345">38 m</text><text x="652" y="176">RF</text>`;
+  FLOORS.forEach((y, i) => s += `<text x="296" y="${y - 12}" text-anchor="end">${4 - i}F</text>`);
+  s += `</g>`;
+  SECRETS.forEach((t, i) => s += `<g class="secret" data-i="${i}" transform="translate(${t.x} ${t.y})" fill="#0d2440" stroke="#ffd166" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">${t.art}<circle class="mark" r="31" fill="none" stroke="#7ee787" stroke-width="3"/></g>`);
+  return s;
+}
+const $ = id => document.getElementById(id), stage = $('stage');
+$('outside').innerHTML = drawOutside(); $('inside').innerHTML = drawInside();
+
+/* ---------- 鏡頭：CSS 管大小，JS 只管位置 ---------- */
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let x = 0, y = 0, tx = 0, ty = 0, raf = 0, last = 0;
+const put = () => { stage.style.setProperty('--x', x.toFixed(1) + 'px'); stage.style.setProperty('--y', y.toFixed(1) + 'px'); };
+function follow(now) {
+  const dt = last ? Math.min(.05, (now - last) / 1000) : 1 / 60; last = now;
+  const k = 1 - Math.exp(-13 * dt);                     // 跟螢幕更新率無關，60Hz 和 144Hz 手感一樣
+  x += (tx - x) * k; y += (ty - y) * k; put();
+  if (Math.abs(tx - x) + Math.abs(ty - y) > .5) raf = requestAnimationFrame(follow);
+  else { raf = 0; last = 0; }                           // 追上了就停，不空轉
+}
+function aim(nx, ny) {
+  tx = nx; ty = ny;
+  if (!stage.dataset.xray || calm) { x = tx; y = ty; put(); stage.dataset.xray = 'on'; }   // 剛進來：直接出現在游標下，不從舊位置飛過來
+  else if (!raf) raf = requestAnimationFrame(follow);
+}
+const local = e => { const b = stage.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+const close = () => { delete stage.dataset.xray; delete stage.dataset.press; };
+stage.addEventListener('pointermove', e => aim(...local(e)));
+stage.addEventListener('pointerdown', e => { aim(...local(e)); stage.dataset.press = 'on'; });
+stage.addEventListener('pointerup', e => { delete stage.dataset.press; pick(...local(e)); });
+stage.addEventListener('pointercancel', close);
+stage.addEventListener('pointerleave', close);
+stage.addEventListener('blur', close);
+stage.addEventListener('keydown', e => {
+  const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  const w = stage.clientWidth, h = stage.clientHeight;
+  if (d) {
+    e.preventDefault();
+    if (!stage.dataset.xray) aim(w / 2, h / 2);
+    else aim(Math.max(0, Math.min(w, tx + d[0] * 34)), Math.max(0, Math.min(h, ty + d[1] * 34)));
+  } else if (e.key === 'Enter' && stage.dataset.xray) pick(tx, ty);
+});
+
+/* ---------- 遊戲用法：只有鏡頭照到的才點得到 ---------- */
+const got = new Set();
+function pick(px, py) {
+  const s = 900 / stage.clientWidth, i = SECRETS.findIndex(t => Math.hypot(t.x - px * s, t.y - py * s) < 34);
+  if (i < 0 || got.has(i)) return;
+  got.add(i); document.querySelector(`.secret[data-i="${i}"]`).classList.add('got');
+  $('n').textContent = got.size;
+  $('say').textContent = got.size === 5 ? `找到${SECRETS[i].name}，全部找齊了！` : `找到${SECRETS[i].name}。`;
+}
+$('again').onclick = () => { got.clear(); document.querySelectorAll('.got').forEach(g => g.classList.remove('got')); $('n').textContent = 0; $('say').textContent = ''; };
+$('plain').onchange = e => stage.classList.toggle('plain', e.target.checked);
+</script>
+</body>
+</html>

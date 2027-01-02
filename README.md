@@ -43,6 +43,8 @@
 | [表面編號描線](techniques/surface-id-outline/) | WebGL／後製特效 | messenger.abeto.co | 2027-01-01 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/surface-id-outline/demo.html) |
 | [小星球走路](techniques/tiny-planet-walk/) | 遊戲系統／3D 數學 | messenger.abeto.co | 2027-01-01 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/tiny-planet-walk/demo.html) |
 | [對話泡泡貼合文字](techniques/bubble-shrink-wrap/) | CSS／UI | codepen.io | 2027-01-01 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/bubble-shrink-wrap/demo.html) |
+| [高斯潑濺：近處排得比較細](techniques/gaussian-splat-sort/) | WebGL／3D 渲染 | playcanvas.com | 2027-01-02 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/gaussian-splat-sort/demo.html) |
+| [X 光透視鏡頭](techniques/xray-lens/) | CSS／互動 | spline.design | 2027-01-02 | [打開](https://peter322930-wq.github.io/reverse-engineering-web/techniques/xray-lens/demo.html) |
 
 ## 已拆網站
 
@@ -73,6 +75,8 @@
 | coolors.co | 1 | [sites/coolors.co.md](sites/coolors.co.md) |
 | messenger.abeto.co | 2 | [sites/messenger.abeto.co.md](sites/messenger.abeto.co.md) |
 | codepen.io | 1 | [sites/codepen.io.md](sites/codepen.io.md) |
+| playcanvas.com | 1 | [sites/playcanvas.com.md](sites/playcanvas.com.md) |
+| spline.design | 1 | [sites/spline.design.md](sites/spline.design.md) |
 
 ## 原則
 
